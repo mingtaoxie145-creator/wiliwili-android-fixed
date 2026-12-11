@@ -20,6 +20,7 @@ repo/
 .DS_Store
 /winrt/AppxManifest.xml
 libromfs-generator
+libromfs-generator.exe
 build-*
 *.deb
 *.dmp

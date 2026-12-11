@@ -1,6 +1,20 @@
 <p align="center">
     <img src="resources/svg/cn.xfangfang.wiliwili.svg" alt="logo" height="128" width="128"/>
 </p>
+
+> ## ⚠️ 本仓库是一个 fork（Android 修复版）
+>
+> 这里不是 wiliwili 官方仓库。本仓库基于 **[Tenwang318/wiliwili-android](https://github.com/Tenwang318/wiliwili-android)**（wiliwili 的 Android 移植），
+> 修复了「APK 装上即崩溃（libmpv 与 libc++ 符号不匹配）」以及「无法在 Linux CI 之外构建」等问题。
+>
+> 更上游是 **[xfangfang/wiliwili](https://github.com/xfangfang/wiliwili)** —— 感谢原作者。
+>
+> - 修复说明、构建步骤、署名清单：**[PORTING-NOTES.md](PORTING-NOTES.md)**
+> - 可直接安装的 APK：见本仓库 [Releases](../../releases)
+> - 许可证：**GPL-3.0**（与上游一致）
+>
+> **上游项目地址**：<https://github.com/xfangfang/wiliwili> · **Android 移植**：<https://github.com/Tenwang318/wiliwili-android>
+
 <p align="center">
   一个专为手柄用户设计的第三方 <a href="https://www.bilibili.com">B站</a> 客户端
 </p>

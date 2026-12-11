@@ -21,6 +21,28 @@ set(USE_SHARED_MBEDTLS_LIBRARY OFF CACHE BOOL "" FORCE)
 set(USE_STATIC_MBEDTLS_LIBRARY ON CACHE BOOL "" FORCE)
 # mbedtls must stay static even though BUILD_SHARED_LIBS is ON for SDL/wiliwili
 set(BUILD_SHARED_LIBS OFF)
+# Optional: use already-unpacked dependency sources instead of downloading them
+# during configure. Handy on hosts that cannot reach GitHub release assets from
+# inside the build (see PORTING-NOTES.md). Point -DWILIWILI_PREFETCH_DIR at a
+# folder containing the sources named as in the list below.
+set(WILIWILI_PREFETCH_DIR "" CACHE PATH "Directory with pre-fetched dependency sources")
+if (WILIWILI_PREFETCH_DIR)
+    foreach(prefetched_pair
+            "MBEDTLS|mbedtls-3.5.2"
+            "CURL|curl-8.4.0"
+            "ZLIB|zlib-ng-2.0.6"
+            "MONGOOSE|mongoose-7.14"
+            "TINYXML2|tinyxml2-10.0.0")
+        string(REPLACE "|" ";" pair_parts "${prefetched_pair}")
+        list(GET pair_parts 0 dep_name)
+        list(GET pair_parts 1 dep_dir)
+        set(dep_path "${WILIWILI_PREFETCH_DIR}/${dep_dir}")
+        if (EXISTS "${dep_path}/CMakeLists.txt")
+            set(FETCHCONTENT_SOURCE_DIR_${dep_name} "${dep_path}" CACHE PATH "" FORCE)
+            message(STATUS "Using pre-fetched ${dep_name} source: ${dep_path}")
+        endif ()
+    endforeach()
+endif ()
 FetchContent_Declare(mbedtls
         URL https://github.com/Mbed-TLS/mbedtls/archive/refs/tags/mbedtls-3.5.2.tar.gz)
 FetchContent_MakeAvailable(mbedtls)
@@ -59,7 +81,15 @@ set(ENV{PKG_CONFIG_LIBDIR} "${CMAKE_BINARY_DIR}/pkgconfig")
 # USE_SDL2 + USE_GLES + USE_LIBROMFS and builds libwiliwili.so
 # ---------------------------------------------------------------------------
 set(PLATFORM_ANDROID ON CACHE BOOL "")
-set(LIBROMFS_PREBUILT_GENERATOR "${WILIWILI_DIR}/libromfs-generator" CACHE STRING "")
+
+# No pkg-config executable on this Windows build host: hand wiliwili's CMake the
+# exact values the generated mpv.pc above would have produced.
+set(MPV_VERSION "0.41.0" CACHE STRING "" FORCE)
+set(MPV_INCLUDE_DIRS "${WILIWILI_DIR}/mpv-deps/include" CACHE STRING "" FORCE)
+set(MPV_LIBRARY_DIRS "${MPV_LIBS_DIR}" CACHE STRING "" FORCE)
+set(MPV_STATIC_LIBRARIES "mpv" CACHE STRING "" FORCE)
+
+set(LIBROMFS_PREBUILT_GENERATOR "${WILIWILI_DIR}/libromfs-generator.exe" CACHE STRING "")
 add_subdirectory(${WILIWILI_DIR} wiliwili)
 
 # cpr's CMake only sets up include dirs and link libs for its OpenSSL backend,

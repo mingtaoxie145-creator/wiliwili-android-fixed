@@ -136,9 +136,15 @@ else ()
     # Used for Cross Compile such as NintendoSwitch
     # If dependent files cannot be found, environment variables can be set before executing the cmake command:
     # PKG_CONFIG_LIBDIR=/some/path/arm64/lib/pkgconfig
-    find_package(PkgConfig REQUIRED)
-
-    pkg_search_module(MPV REQUIRED mpv)
+    if (PLATFORM_ANDROID)
+        # The Windows build host used for this port has no pkg-config executable;
+        # android-project/app/jni/CMakeLists.txt presets the MPV_* cache
+        # variables instead (same values the generated mpv.pc would provide).
+        message(STATUS "Using preset libmpv (pkg-config bypassed on Android)")
+    else ()
+        find_package(PkgConfig REQUIRED)
+        pkg_search_module(MPV REQUIRED mpv)
+    endif ()
     message(STATUS "Found libmpv: ${MPV_VERSION} ${MPV_INCLUDE_DIRS} ${MPV_STATIC_LIBRARIES}")
     list(APPEND APP_PLATFORM_INCLUDE ${MPV_INCLUDE_DIRS})
     list(APPEND APP_PLATFORM_LIB ${MPV_STATIC_LIBRARIES})
@@ -147,7 +153,9 @@ else ()
         list(APPEND APP_PLATFORM_LIB "-framework CoreMedia -framework CoreText -framework VideoToolbox")
     endif ()
 
-    pkg_search_module(LIBWEBP QUIET libwebp)
+    if (NOT PLATFORM_ANDROID)
+        pkg_search_module(LIBWEBP QUIET libwebp)
+    endif ()
     if (LIBWEBP_FOUND AND NOT DISABLE_WEBP)
         message(STATUS "Found libwebp: ${LIBWEBP_INCLUDE_DIRS} ${LIBWEBP_LIBRARIES}")
         list(APPEND APP_PLATFORM_INCLUDE ${LIBWEBP_INCLUDE_DIRS})

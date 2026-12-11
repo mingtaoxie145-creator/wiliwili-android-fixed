@@ -5,6 +5,8 @@ plugins {
 android {
     namespace = "cn.xfangfang.wiliwili"
     compileSdkVersion 34
+    // Local port: only build-tools 35.x is installed on this host
+    buildToolsVersion "35.0.1"
 
     defaultConfig {
         applicationId "cn.xfangfang.wiliwili"

@@ -31,6 +31,9 @@ public:
 
     brls::View* getDefaultFocus() override;
 
+    void draw(NVGcontext* vg, float x, float y, float width, float height, brls::Style style,
+              brls::FrameContext* ctx) override;
+
     void onCreate() override;
 
     void onShow() override;
@@ -58,6 +61,9 @@ private:
 
     /// 播放迟迟没有开始（取流失败 / 解码失败）时自动跳过
     void scheduleLoadWatchdog(uint64_t seq);
+
+    /// 内容区右侧会超出屏幕，按可用宽度夹一下
+    void clampContentWidth();
 
     BRLS_BIND(VideoView, video, "feed/video");
     BRLS_BIND(brls::Box, focusBox, "feed/focus");

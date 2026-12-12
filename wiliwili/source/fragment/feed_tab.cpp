@@ -5,6 +5,7 @@
 #include "fragment/feed_tab.hpp"
 
 #include <chrono>
+#include <cmath>
 #include <string>
 #include <thread>
 #include <vector>
@@ -52,6 +53,19 @@ std::string formatDuration(int seconds) {
 FeedTab::FeedTab() {
     this->inflateFromXMLRes("xml/fragment/feed_tab.xml");
     this->setFocusable(true);
+
+    // 焦点层只是用来接管按键，不能画焦点背景：borealis 默认会在获得焦点的
+    // View 上铺一层背景色，整块盖住视频（表现为「标题在、画面全白」）。
+    if (this->focusBox) {
+        this->focusBox->setHideHighlightBackground(true);
+        this->focusBox->setHideHighlight(true);
+        this->focusBox->setHideClickAnimation(true);
+    }
+    // 精选页用普通（非 TV 大按钮）样式，否则底部控件按大屏尺寸排布会被切掉
+    if (this->video) {
+        this->video->setTvControlMode(false);
+        this->video->setHideHighlightBackground(true);
+    }
 }
 
 FeedTab::~FeedTab() {
@@ -65,6 +79,48 @@ FeedTab::~FeedTab() {
 View* FeedTab::create() { return new FeedTab(); }
 
 View* FeedTab::getDefaultFocus() { return this->focusBox ? this->focusBox : this; }
+
+// 精选页不显示播放器自带的 OSD（它只在聚焦视频时出现，而且底部一排会被屏幕切掉），
+// 这里自己在浮层下方画一条进度条 + 时间，保证任何状态下都能看到播放进度。
+void FeedTab::draw(NVGcontext* vg, float x, float y, float width, float height, brls::Style style,
+                   brls::FrameContext* ctx) {
+    AttachedView::draw(vg, x, y, width, height, style, ctx);
+
+    if (!this->hasUrl) return;
+    auto& core = MPVCore::instance();
+    double duration = core.duration;
+    if (duration <= 0) return;
+    float fraction = (float)(core.video_progress / duration);
+    fraction       = fraction < 0.f ? 0.f : (fraction > 1.f ? 1.f : fraction);
+
+    const float barW = width - 80.f;
+    const float barX = x + 40.f;
+    const float barY = y + height - 10.f;
+
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, barX, barY, barW, 4.f, 2.f);
+    nvgFillColor(vg, nvgRGBAf(1.f, 1.f, 1.f, 0.28f));
+    nvgFill(vg);
+
+    if (fraction > 0.f) {
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, barX, barY, barW * fraction, 4.f, 2.f);
+        nvgFillColor(vg, nvgRGBAf(0.984f, 0.447f, 0.6f, 1.f));  // #FB7299
+        nvgFill(vg);
+    }
+}
+
+void FeedTab::clampContentWidth() {
+    // AutoTabFrame 给内容区的宽度是整屏宽度，但内容区整体右移了一个侧栏宽度，
+    // 于是右侧会超出屏幕：播放器 OSD 最右边那一排按钮（音量/弹幕/清晰度）被切掉。
+    // 这里按「整屏宽 - 内容区左边界」重新夹一次宽度。
+    // 只在显示后延迟调用，不能在 onLayout 里改尺寸（会触发递归布局）。
+    float available = brls::Application::contentWidth - this->getX();
+    if (available > 0 && std::fabs(this->getWidth() - available) > 2.0f) {
+        brls::Logger::debug("feed: clamp width {} -> {}", this->getWidth(), available);
+        this->setWidth(available);
+    }
+}
 
 void FeedTab::onCreate() {
     // 按键都挂在透明覆盖层上（视频控件不抢焦点，画面更稳）
@@ -95,30 +151,19 @@ void FeedTab::onCreate() {
                 return true;
             },
             false, false);
+        // 按左回到左侧栏：焦点一旦回到侧栏项，上下就是正常选择侧栏项目
+        this->focusBox->registerAction(
+            "左侧栏", brls::ControllerButton::BUTTON_NAV_LEFT,
+            [this](View* view) {
+                auto* tab = this->getTabBar();
+                if (tab) brls::Application::giveFocus(tab);
+                return true;
+            },
+            true, true);
     }
 
-    // 同一套动作也挂在 Tab 上：焦点在页面内任何位置（含自动恢复焦点的情况）都能响应
-    this->registerTabAction(
-        "上一个视频", brls::ControllerButton::BUTTON_NAV_UP,
-        [this](View* view) {
-            this->playPrev();
-            return true;
-        },
-        false, true);
-    this->registerTabAction(
-        "下一个视频", brls::ControllerButton::BUTTON_NAV_DOWN,
-        [this](View* view) {
-            this->playNext();
-            return true;
-        },
-        false, true);
-    this->registerTabAction(
-        "全屏播放", brls::ControllerButton::BUTTON_A,
-        [this](View* view) {
-            this->openFullscreen();
-            return true;
-        },
-        false, false);
+    // 注意：上下切换只注册在焦点层上，不要再注册到 Tab（AttachedView::registerTabAction
+    // 会同时挂到侧栏图标上），否则焦点在侧栏时按上下会被这里抢走，导致无法选择侧栏项目。
 
     // 播完自动切下一个；出画面后重置跳过计数
     mpvSubscription = MPV_E->subscribe([this](MpvEventEnum event) {
@@ -154,6 +199,13 @@ void FeedTab::onShow() {
         brls::sync([this]() {
             if (this->destroyed || !this->focusBox) return;
             brls::Application::giveFocus(this->focusBox);
+            this->clampContentWidth();
+            if (this->video) {
+                brls::Logger::debug("feed: video {}x{} at {}x{}, content {}x{}",
+                                    this->video->getWidth(), this->video->getHeight(),
+                                    this->video->getX(), this->video->getY(),
+                                    brls::Application::contentWidth, brls::Application::contentHeight);
+            }
         });
     }
 }

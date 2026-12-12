@@ -344,6 +344,22 @@ void MPVCore::init() {
         }
     }
 
+#ifdef __ANDROID__
+    // Android 上播放的全部是网络流。上游默认把 demuxer 缓存整个关掉
+    // (cache=no)，配合 network-timeout=5，移动网络下一次短暂抖动就会
+    // 让 mpv 直接断开流：音频流先断表现为「画面在动但没声音」，视频流
+    // 断开表现为「卡住、像断网」。这里给 Android 打开流缓存，并让
+    // ffmpeg 的 HTTP 层自动重连，避免一次抖动就整段播放报废。
+    {
+        int cacheMB = MPVCore::INMEMORY_CACHE > 0 ? MPVCore::INMEMORY_CACHE : 48;
+        brls::Logger::info("android: demuxer cache {}MB + http reconnect enabled", cacheMB);
+        mpvSetOptionString(mpv, "cache", "yes");
+        mpvSetOptionString(mpv, "cache-pause", "yes");
+        mpvSetOptionString(mpv, "demuxer-max-bytes", fmt::format("{}MiB", cacheMB).c_str());
+        mpvSetOptionString(mpv, "demuxer-max-back-bytes", fmt::format("{}MiB", cacheMB / 4).c_str());
+        mpvSetOptionString(mpv, "stream-lavf-o", "reconnect=1,reconnect_delay_max=5");
+    }
+#else
     if (MPVCore::INMEMORY_CACHE) {
         // cache
         brls::Logger::info("set memory cache: {}MB", MPVCore::INMEMORY_CACHE);
@@ -352,6 +368,7 @@ void MPVCore::init() {
     } else {
         mpvSetOptionString(mpv, "cache", "no");
     }
+#endif
 
     // hardware decoding
     if (HARDWARE_DEC) {

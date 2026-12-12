@@ -26,6 +26,9 @@ set(BUILD_SHARED_LIBS OFF)
 # inside the build (see PORTING-NOTES.md). Point -DWILIWILI_PREFETCH_DIR at a
 # folder containing the sources named as in the list below.
 set(WILIWILI_PREFETCH_DIR "" CACHE PATH "Directory with pre-fetched dependency sources")
+if (NOT WILIWILI_PREFETCH_DIR AND DEFINED ENV{WILIWILI_PREFETCH_DIR})
+    set(WILIWILI_PREFETCH_DIR "$ENV{WILIWILI_PREFETCH_DIR}")
+endif ()
 if (WILIWILI_PREFETCH_DIR)
     foreach(prefetched_pair
             "MBEDTLS|mbedtls-3.5.2"
@@ -37,7 +40,8 @@ if (WILIWILI_PREFETCH_DIR)
         list(GET pair_parts 0 dep_name)
         list(GET pair_parts 1 dep_dir)
         set(dep_path "${WILIWILI_PREFETCH_DIR}/${dep_dir}")
-        if (EXISTS "${dep_path}/CMakeLists.txt")
+        # mongoose is a single-file library without its own CMakeLists.txt
+        if (IS_DIRECTORY "${dep_path}")
             set(FETCHCONTENT_SOURCE_DIR_${dep_name} "${dep_path}" CACHE PATH "" FORCE)
             message(STATUS "Using pre-fetched ${dep_name} source: ${dep_path}")
         endif ()

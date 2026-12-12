@@ -4,6 +4,9 @@
 
 #pragma once
 
+#include <chrono>
+#include <thread>
+
 #include <nlohmann/json.hpp>
 #include <cpr/cpr.h>
 
@@ -70,8 +73,8 @@ public:
         {"Referer", "https://www.bilibili.com/client"},
         {"Origin", "https://www.bilibili.com"},
     };
-    static inline int TIMEOUT = 10000;
-    static inline int CONNECTION_TIMEOUT = 0;
+    static inline int TIMEOUT = 15000;
+    static inline int CONNECTION_TIMEOUT = 8000;
     static inline int DNS_CACHE_TIMEOUT = 60;
     static inline cpr::Proxies PROXIES;
     static inline cpr::VerifySsl VERIFY;
@@ -86,7 +89,14 @@ public:
         curl_easy_setopt(curl, CURLOPT_SHARE, HTTP::CURL_SHARE.getShare());
         curl_easy_setopt(curl, CURLOPT_DNS_CACHE_TIMEOUT, HTTP::DNS_CACHE_TIMEOUT);
         session->SetTimeout(cpr::Timeout{bilibili::HTTP::TIMEOUT});
-        session->SetConnectTimeout(cpr::ConnectTimeout{bilibili::HTTP::CONNECTION_TIMEOUT});
+        if (bilibili::HTTP::CONNECTION_TIMEOUT > 0) {
+            session->SetConnectTimeout(cpr::ConnectTimeout{bilibili::HTTP::CONNECTION_TIMEOUT});
+        }
+        // 移动网络下保持长连接存活，避免每次请求都重新建连（切网/休眠后
+        // 重新建连是「用着用着就断网」的常见来源之一）。
+        curl_easy_setopt(curl, CURLOPT_TCP_KEEPALIVE, 1L);
+        curl_easy_setopt(curl, CURLOPT_TCP_KEEPIDLE, 30L);
+        curl_easy_setopt(curl, CURLOPT_TCP_KEEPINTVL, 15L);
         session->SetHeader(bilibili::HTTP::HEADERS);
         session->SetProxies(bilibili::HTTP::PROXIES);
         session->SetVerifySsl(bilibili::HTTP::VERIFY);
@@ -96,14 +106,21 @@ public:
     static void _cpr_post(const std::string& url, const cpr::Parameters& parameters = {},
                            const cpr::Payload& payload                               = {},
                            const std::function<void(const cpr::Response&)>& callback = nullptr,
-                           const ErrorCallback& error                                = nullptr) {
+                           const ErrorCallback& error                                = nullptr,
+                           int retriesLeft                                           = 1) {
         auto session = createSession();;
         session->SetUrl(cpr::Url{parseLink(url)});
         session->SetParameters(parameters);
         session->SetPayload(payload);
 
         session->PostCallback(
-            [callback, error](const cpr::Response& r) {
+            [url, parameters, payload, callback, error, retriesLeft](const cpr::Response& r) {
+                if ((r.error || r.status_code == 0 || r.status_code >= 500) && retriesLeft > 0) {
+                    printf("HTTP retry(%d) POST %s : %s\n", retriesLeft, url.c_str(), r.error.message.c_str());
+                    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+                    _cpr_post(url, parameters, payload, callback, error, retriesLeft - 1);
+                    return;
+                }
                 if (r.error) {
                     ERROR_MSG(r.error.message, -1);
                     return;
@@ -117,13 +134,21 @@ public:
 
     static void _cpr_get(const std::string& url, const cpr::Parameters& parameters = {},
                           const std::function<void(const cpr::Response&)>& callback = nullptr,
-                          const ErrorCallback& error                                = nullptr) {
+                          const ErrorCallback& error                                = nullptr,
+                          int retriesLeft                                           = 2) {
         auto session = createSession();;
         session->SetUrl(cpr::Url{parseLink(url)});
         session->SetParameters(parameters);
 
         session->GetCallback(
-            [callback, error](const cpr::Response& r) {
+            [url, parameters, callback, error, retriesLeft](const cpr::Response& r) {
+                // 传输层失败 / 5xx 视为偶发问题，短暂等待后重试，避免整页秒变报错
+                if ((r.error || r.status_code == 0 || r.status_code >= 500) && retriesLeft > 0) {
+                    printf("HTTP retry(%d) GET %s : %s\n", retriesLeft, url.c_str(), r.error.message.c_str());
+                    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+                    _cpr_get(url, parameters, callback, error, retriesLeft - 1);
+                    return;
+                }
                 if (r.error) {
                     ERROR_MSG(r.error.message, -1);
                     return;

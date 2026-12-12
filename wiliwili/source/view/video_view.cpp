@@ -808,6 +808,10 @@ std::string VideoView::genExtraUrlParam(int start, int end, const std::vector<st
     std::string extra =
 #ifdef __PSV__
         "referrer=\"https://www.bilibili.com\",network-timeout=10";
+#elif defined(__ANDROID__)
+        // 上游给掌机设的 5 秒在移动网络上太激进：一次轻微的卡顿就会把
+        // 音频/视频流直接掐断（表现为突然没声音、或播放卡死像断网）。
+        "referrer=\"https://www.bilibili.com\",network-timeout=30";
 #else
         "referrer=\"https://www.bilibili.com\",network-timeout=5";
 #endif

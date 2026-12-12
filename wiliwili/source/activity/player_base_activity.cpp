@@ -635,6 +635,14 @@ void BasePlayerActivity::onVideoPlayUrl(const bilibili::VideoUrlResult& result) 
         if (!result.dash.audio.empty()) {
             // 选择音轨，支持杜比/无损优先和多级回退
             auto pickDolby = [&]() -> std::optional<bilibili::DashMedia> {
+                // dolby_type == 2 是「杜比全景声」，走 AC-4 编码；本项目链接的
+                // libmpv 里没有 ac4 解码器（只有 ac3/eac3/flac/aac），选到它
+                // 必然没有声音，而且换音质前一直静音。直接跳过，让回退链落到
+                // E-AC-3 / AAC 上。dolby_type == 1 是普通杜比（E-AC-3），可解。
+                if (result.dash.dolby_type == 2) {
+                    brls::Logger::info("skip Dolby Atmos (AC-4 not supported by bundled libmpv)");
+                    return std::nullopt;
+                }
                 if (result.dash.dolby_audio.empty()) return std::nullopt;
                 bilibili::DashMedia best = result.dash.dolby_audio[0];
                 for (auto& dm : result.dash.dolby_audio) if (dm.bandwidth > best.bandwidth) best = dm;
@@ -654,7 +662,12 @@ void BasePlayerActivity::onVideoPlayUrl(const bilibili::VideoUrlResult& result) 
                     auto m = pickStandard(q);
                     if (m) return m;
                 }
-                // fallback to first item if none matched
+                // 常规 AAC 轨都取不到时，优先挑一条非杜比/非无损的音轨：
+                // 杜比(EC-3/AC-4)与无损(FLAC) 在部分机型上根本解不出来，
+                // 结果就是「画面在走但完全没声音」，切音质才恢复。
+                for (auto& i : result.dash.audio) {
+                    if (i.id != 30250 && i.id != 30251) return i;
+                }
                 if (!result.dash.audio.empty()) return result.dash.audio[0];
                 return std::nullopt;
             };

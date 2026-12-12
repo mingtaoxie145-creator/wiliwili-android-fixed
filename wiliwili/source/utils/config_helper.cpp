@@ -1118,8 +1118,16 @@ void ProgramConfig::init() {
         });
     BILI::setProxy(httpProxy, httpsProxy);
     BILI::setTlsVerify(getBoolOption(SettingItem::TLS_VERIFY));
+#ifdef __ANDROID__
+    // 5 秒总超时对移动网络太短：DNS + TLS 握手 + 首字节经常就超过 5 秒，
+    // 结果每个请求都被判死（界面上就是"Connection timed out after 5001ms"
+    // 以及"用着用着就断网"）。连接超时同样要有兜底。
+    BILI::setHttpTimeout(getSettingItem(SettingItem::HTTP_TIMEOUT, 15000));
+    BILI::setConnectionTimeout(getSettingItem(SettingItem::HTTP_CONNECTION_TIMEOUT, 8000));
+#else
     BILI::setHttpTimeout(getSettingItem(SettingItem::HTTP_TIMEOUT, 5000));
     BILI::setConnectionTimeout(getSettingItem(SettingItem::HTTP_CONNECTION_TIMEOUT, 0));
+#endif
     BILI::setDnsCacheTimeout(getSettingItem(SettingItem::HTTP_DNS_CACHE_TIMEOUT, WILI_DNS_CACHE_TIMEOUT));
 }
 

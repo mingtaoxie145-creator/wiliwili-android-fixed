@@ -87,6 +87,50 @@ g++ -std=c++20 -O2 -static -Iinclude source/main.cpp -o libromfs-generator.exe
 
 `app/build.gradle` 显式指定 `buildToolsVersion "35.0.1"`。上游依赖 CI 镜像里的默认版本（33.0.1），本机只装了 35.x。
 
+### 6. 部分视频没有声音（杜比全景声 / 音轨回退）
+
+现象：某些视频打开后画面正常但完全没声音；在播放设置里改一下「音质」后，有的视频恢复声音，有的依旧没有。
+
+原因（已核实）：仓库使用的预编译 `libmpv.so` 里**没有 AC-4 解码器**——在 so 里能查到 `ac3`、`eac3`、`flac`、`aac`、`opus`，但**查不到 `ac4`**。而 B 站 API 的 `dash.dolby.type == 2` 正是「杜比全景声」（AC-4 编码）：
+
+- 用户音质选到「杜比」且该视频是全景声时，选择器会优先挑这条轨 → mpv 解不出来 → 整段静音，且不会自动换轨；
+- 换音质之所以有时"能救回来"，是因为换音质重新拉了一次 playurl 并重新选轨，正好绕开了那条坏轨。
+
+修复（`wiliwili/source/activity/player_base_activity.cpp`）：
+
+- `pickDolby()` 遇到 `dolby_type == 2`（全景声/AC-4）**直接跳过**，回退链落到 E-AC-3（普通杜比）或 AAC；
+  普通杜比 `dolby_type == 1` 是 E-AC-3，可以正常解码，保持可用。
+- `pickFirstAvailableStandard()` 在常规 AAC 轨（30280/30232/30216）都取不到时，优先挑**非杜比、非无损**的音轨，
+  不再无脑取 `dash.audio[0]`。
+
+### 7. 「用着用着就断网」
+
+这是两个独立的 5 秒超时叠加造成的，都不是网络真的断了：
+
+**(a) API 请求总超时只有 5 秒。** `wiliwili/source/utils/config_helper.cpp` 里启动时执行：
+
+```cpp
+BILI::setHttpTimeout(getSettingItem(SettingItem::HTTP_TIMEOUT, 5000));   // 默认 5000ms
+```
+
+移动网络下 DNS + TLS 握手 + 首字节经常就超过 5 秒，于是每个请求都被判死，界面上就是
+`Connection timed out after 5001 milliseconds`（截图为证），表现为"切页没数据、像断网"。
+现在 Android 上默认改成 **15 秒总超时 / 8 秒连接超时**（其他平台不变）。
+
+**(b) mpv 的网络流超时只有 5 秒，而且 demuxer 缓存被整个关掉。**
+`video_view.cpp` 的 `genExtraUrlParam()` 对所有平台都写 `network-timeout=5`（原本是给 Switch 掌机调的），
+`mpv_core.cpp` 里 `INMEMORY_CACHE` 默认 0 又导致 `cache=no`。于是任何一次 5 秒的卡顿都会让 mpv
+直接断开流：音频流先断 =「画面在动但没声音」，视频流断开 =「卡住、像断网」。
+
+Android 上改为：
+
+- `network-timeout=30`
+- `cache=yes` + `cache-pause=yes` + `demuxer-max-bytes=48MiB`
+- `stream-lavf-o=reconnect=1,reconnect_delay_max=5`（让 ffmpeg 的 HTTP 层自动重连）
+
+**(c) 顺带加固 HTTP 层**（`wiliwili/include/api/bilibili/util/http.hpp`）：传输层失败或 5xx 时自动重试
+（GET 2 次 / POST 1 次），并开启 TCP keepalive，减少切网/休眠后的整页失败。
+
 ---
 
 ## 构建（Windows，已实测）

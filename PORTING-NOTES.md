@@ -153,6 +153,35 @@ Android 上改为：
 
 ---
 
+## 新增功能：精选 / 刷视频（本 fork 特有）
+
+模仿 B 站 PC 客户端「精选」：进入后全屏播放推荐流，用**十字键 / 左右摇杆上下**切换视频，
+播完自动下一个。
+
+| 项目 | 说明 |
+|---|---|
+| 入口 | 左侧栏**第二位**（新图标 `ico-feed.svg` / `ico-feed-activate.svg`） |
+| 数据 | `Api::Recommend`，`feed_version = CLIENT_SELECTED`（即客户端「精选」流），自动过滤广告卡片 |
+| 播放 | `BilibiliClient::get_video_url(bvid, cid, 80)` → 取最高码率视频流 + 优先 AAC 音轨（跳过 AC-4 全景声） |
+| 切换 | `registerTabAction` 绑定 `BUTTON_NAV_UP` / `BUTTON_NAV_DOWN`；borealis 的 `sdl_input.cpp` 已把左/右摇杆方向映射到 `BUTTON_NAV_*`，所以手柄十字键与摇杆都能用 |
+| 连播 | 订阅 `MPV_E` 的 `END_OF_FILE` → 自动切下一个；快到头时预取下一页（每页 10 条） |
+| 浮层 | 左下角：标题 / UP 主 / 时长 / 播放量 / 弹幕数；右上角：`当前序号 / 总数` |
+
+新增文件：
+
+```
+wiliwili/include/fragment/feed_tab.hpp
+wiliwili/source/fragment/feed_tab.cpp
+resources/xml/fragment/feed_tab.xml
+resources/svg/ico-feed.svg
+resources/svg/ico-feed-activate.svg
+```
+
+改动：`resources/xml/activity/main.xml`（插入第二个 Tab 与图标）、
+`wiliwili/source/utils/register_helper.cpp`（注册 `FeedTab` XML 视图）。
+
+---
+
 ## 构建（Windows，已实测）
 
 ### 环境

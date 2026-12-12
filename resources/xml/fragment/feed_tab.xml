@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<brls:Box
+        axis="column"
+        width="100%"
+        height="100%">
+
+    <!-- 播放区域：占满整个页面 -->
+    <VideoView
+            id="feed/video"
+            focusable="true"
+            width="100%"
+            height="100%"/>
+
+    <!-- 左下角：标题 / UP 主 / 数据（上移，避开播放器自带的进度条等控件） -->
+    <brls:Box
+            positionType="absolute"
+            positionLeft="40"
+            positionBottom="130"
+            width="900"
+            axis="column"
+            wireframe="false">
+        <brls:Label
+                id="feed/title"
+                fontSize="22"
+                textColor="#FFFFFF"/>
+        <brls:Label
+                id="feed/up"
+                marginTop="8"
+                fontSize="15"
+                textColor="#E0E0E0"/>
+        <brls:Label
+                id="feed/stat"
+                marginTop="4"
+                fontSize="13"
+                textColor="#B0B0B0"/>
+    </brls:Box>
+
+    <!-- 右上角：进度序号 -->
+    <brls:Label
+            id="feed/index"
+            positionType="absolute"
+            positionRight="40"
+            positionTop="28"
+            fontSize="18"
+            textColor="#FFFFFF"/>
+
+</brls:Box>

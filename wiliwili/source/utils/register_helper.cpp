@@ -3,6 +3,7 @@
 //
 
 #include "fragment/home_tab.hpp"
+#include "fragment/feed_tab.hpp"
 #include "fragment/dynamic_tab.hpp"
 #include "fragment/mine_tab.hpp"
 #include "fragment/home_recommends.hpp"
@@ -92,6 +93,7 @@ void Register::initCustomView() {
 
     //     Register fragments
     brls::Application::registerXMLView("HomeTab", HomeTab::create);
+    brls::Application::registerXMLView("FeedTab", FeedTab::create);
     brls::Application::registerXMLView("DynamicTab", DynamicTab::create);
     brls::Application::registerXMLView("MineTab", MineTab::create);
     brls::Application::registerXMLView("HomeRecommends", HomeRecommends::create);

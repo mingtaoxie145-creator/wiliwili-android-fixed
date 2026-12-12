@@ -22,6 +22,14 @@
                 <HomeTab/>
             </Tab>
 
+            <!-- 精选 / 刷视频：全屏播放推荐流，十字键或左摇杆上下切换 -->
+            <Tab label=""
+                 fontSize="18"
+                 icon="@res/svg/ico-feed.svg"
+                 iconActivate="@res/svg/ico-feed-activate.svg">
+                <FeedTab/>
+            </Tab>
+
             <Tab label=""
                  fontSize="18"
                  icon="@res/svg/ico-dynamic.svg"

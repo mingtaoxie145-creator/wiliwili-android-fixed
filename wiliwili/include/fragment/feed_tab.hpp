@@ -1,8 +1,8 @@
 //
 // 精选 / 刷视频
 //
-// 左侧栏第二个入口：进入后全屏播放推荐流里的视频，
-// 按上/下（手柄十字键或左摇杆）切换上一个/下一个视频。
+// 左侧栏第二个入口：进入后播放推荐流里的视频，
+// 上下（手柄十字键 / 左右摇杆）切换上一个/下一个，A 键进入全屏播放。
 //
 
 #pragma once
@@ -17,6 +17,7 @@
 
 class VideoView;
 namespace brls {
+class Box;
 class Label;
 }
 
@@ -27,6 +28,8 @@ public:
     ~FeedTab() override;
 
     static brls::View* create();
+
+    brls::View* getDefaultFocus() override;
 
     void onCreate() override;
 
@@ -45,12 +48,19 @@ private:
 
     void playPrev();
 
+    /// 全屏播放当前视频（进真正的播放器页面）
+    void openFullscreen();
+
     /// 刷新标题/UP 主/数据 浮层
     void updateOverlay();
 
     void onError(const std::string& error);
 
+    /// 播放迟迟没有开始（取流失败 / 解码失败）时自动跳过
+    void scheduleLoadWatchdog(uint64_t seq);
+
     BRLS_BIND(VideoView, video, "feed/video");
+    BRLS_BIND(brls::Box, focusBox, "feed/focus");
     BRLS_BIND(brls::Label, titleLabel, "feed/title");
     BRLS_BIND(brls::Label, upLabel, "feed/up");
     BRLS_BIND(brls::Label, statLabel, "feed/stat");
@@ -58,14 +68,26 @@ private:
 
     std::vector<bilibili::RecommendVideoResult> items;
 
-    size_t index    = 0;
-    int page        = 0;
+    size_t index = 0;
+    int page     = 0;
     bool loadingList = false;
     bool loadingUrl  = false;
     /// 列表翻页后是否要跳到新的一页的第一条
     bool playAfterLoad = false;
     bool destroyed     = false;
     bool hasUrl        = false;
+    /// 因为要进播放器页而主动暂停，回来后自动恢复
+    bool pausedForPlayer = false;
+
+    /// 每次 playIndex 递增，用于丢弃过期的异步回调
+    uint64_t playSeq = 0;
+    /// 本次播放是否真的出画面了
+    bool playStarted = false;
+    /// 连续跳过次数，避免整页都放不出来时死循环
+    int skipCount = 0;
+    /// 当前（或正在请求的）视频信息
+    std::string currentBvid;
+    uint64_t currentCid = 0;
 
     brls::Event<MpvEventEnum>::Subscription mpvSubscription{};
     bool subscribed = false;

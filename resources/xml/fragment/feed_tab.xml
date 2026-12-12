@@ -4,12 +4,24 @@
         width="100%"
         height="100%">
 
-    <!-- 播放区域：占满整个页面 -->
+    <!-- 播放区域：不抢焦点，避免焦点框/OSD 与视频渲染互相影响 -->
     <VideoView
             id="feed/video"
-            focusable="true"
+            focusable="false"
+            allowFullscreen="false"
             width="100%"
             height="100%"/>
+
+    <!-- 透明覆盖层：接收焦点与按键（上下切换 / 全屏播放） -->
+    <brls:Box
+            id="feed/focus"
+            focusable="true"
+            positionType="absolute"
+            positionLeft="0"
+            positionTop="0"
+            width="100%"
+            height="100%"
+            wireframe="false"/>
 
     <!-- 左下角：标题 / UP 主 / 数据（上移，避开播放器自带的进度条等控件） -->
     <brls:Box

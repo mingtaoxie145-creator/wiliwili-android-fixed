@@ -4,13 +4,16 @@
 
 #include "fragment/feed_tab.hpp"
 
+#include <chrono>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <borealis.hpp>
 
 #include "bilibili.h"
 #include "bilibili/result/video_detail_result.h"
+#include "utils/activity_helper.hpp"
 #include "utils/number_helper.hpp"
 #include "view/mpv_core.hpp"
 #include "view/video_view.hpp"
@@ -61,8 +64,40 @@ FeedTab::~FeedTab() {
 
 View* FeedTab::create() { return new FeedTab(); }
 
+View* FeedTab::getDefaultFocus() { return this->focusBox ? this->focusBox : this; }
+
 void FeedTab::onCreate() {
-    // 手柄十字键 / 左右摇杆（borealis 会把摇杆方向映射成 NAV 按钮）
+    // 按键都挂在透明覆盖层上（视频控件不抢焦点，画面更稳）
+    if (this->focusBox) {
+        // 点一下覆盖层 / 按 A 也进全屏
+        this->focusBox->registerClickAction([this](View* view) {
+            this->openFullscreen();
+            return true;
+        });
+        this->focusBox->registerAction(
+            "上一个视频", brls::ControllerButton::BUTTON_NAV_UP,
+            [this](View* view) {
+                this->playPrev();
+                return true;
+            },
+            false, true);
+        this->focusBox->registerAction(
+            "下一个视频", brls::ControllerButton::BUTTON_NAV_DOWN,
+            [this](View* view) {
+                this->playNext();
+                return true;
+            },
+            false, true);
+        this->focusBox->registerAction(
+            "全屏播放", brls::ControllerButton::BUTTON_A,
+            [this](View* view) {
+                this->openFullscreen();
+                return true;
+            },
+            false, false);
+    }
+
+    // 同一套动作也挂在 Tab 上：焦点在页面内任何位置（含自动恢复焦点的情况）都能响应
     this->registerTabAction(
         "上一个视频", brls::ControllerButton::BUTTON_NAV_UP,
         [this](View* view) {
@@ -77,11 +112,29 @@ void FeedTab::onCreate() {
             return true;
         },
         false, true);
+    this->registerTabAction(
+        "全屏播放", brls::ControllerButton::BUTTON_A,
+        [this](View* view) {
+            this->openFullscreen();
+            return true;
+        },
+        false, false);
 
-    // 播完自动切下一个
+    // 播完自动切下一个；出画面后重置跳过计数
     mpvSubscription = MPV_E->subscribe([this](MpvEventEnum event) {
-        if (event != MpvEventEnum::END_OF_FILE || destroyed) return;
-        brls::sync([this]() { this->playNext(); });
+        if (destroyed) return;
+        switch (event) {
+            case MpvEventEnum::START_FILE:
+            case MpvEventEnum::UPDATE_PROGRESS:
+                this->playStarted = true;
+                this->skipCount   = 0;
+                break;
+            case MpvEventEnum::END_OF_FILE:
+                brls::sync([this]() { this->playNext(); });
+                break;
+            default:
+                break;
+        }
     });
     subscribed = true;
 
@@ -89,11 +142,33 @@ void FeedTab::onCreate() {
 }
 
 void FeedTab::onShow() {
-    if (hasUrl) this->video->resume();
+    if (hasUrl && pausedForPlayer) {
+        pausedForPlayer = false;
+        this->video->resume();
+    } else if (hasUrl) {
+        this->video->resume();
+    }
+    // 视频控件不可聚焦，把焦点固定在覆盖层上，保证上下切换的按键能落到本页。
+    // 需要在下一帧再给一次：切换 Tab 时 AutoTabFrame 会把焦点还给侧栏图标。
+    if (this->focusBox) {
+        brls::sync([this]() {
+            if (this->destroyed || !this->focusBox) return;
+            brls::Application::giveFocus(this->focusBox);
+        });
+    }
 }
 
 void FeedTab::onHide() {
     if (hasUrl) this->video->pause();
+}
+
+void FeedTab::openFullscreen() {
+    if (items.empty() || currentBvid.empty()) return;
+    int64_t progress = (int64_t) MPVCore::instance().video_progress;
+    brls::Logger::info("feed: open fullscreen player {} cid {} at {}", currentBvid, currentCid, progress);
+    this->video->pause();
+    pausedForPlayer = true;
+    Intent::openBV(currentBvid, currentCid, (int)progress);
 }
 
 void FeedTab::requestList(bool refresh) {
@@ -116,7 +191,7 @@ void FeedTab::requestList(bool refresh) {
                 }
                 brls::Logger::info("feed: {} items now", items.size());
                 if (items.empty()) {
-                    this->onError("推荐列表为空，稍后再试");
+                    this->onError("推荐列表为空，按“下”重试");
                     return;
                 }
                 if (before == 0) {
@@ -143,16 +218,22 @@ void FeedTab::playIndex(size_t i) {
     index = i;
     this->updateOverlay();
 
-    const size_t target = i;
+    const uint64_t seq     = ++playSeq;
+    const size_t target    = i;
     const std::string bvid = items[i].bvid;
-    const uint64_t cid      = items[i].cid;
+    const uint64_t cid     = items[i].cid;
+    currentBvid            = bvid;
+    currentCid             = cid;
+    playStarted            = false;
+    loadingUrl             = true;
 
-    loadingUrl = true;
+    brls::Logger::info("feed: request url {}/{} {}", index + 1, items.size(), bvid);
+
     bilibili::BilibiliClient::get_video_url(
         bvid, cid, 80,
-        [this, target, bvid](bilibili::VideoUrlResult result) {
-            brls::sync([this, target, bvid, result]() {
-                if (destroyed || target != index) return;
+        [this, target, seq, bvid](bilibili::VideoUrlResult result) {
+            brls::sync([this, target, seq, bvid, result]() {
+                if (destroyed || seq != playSeq) return;
                 loadingUrl = false;
 
                 // 选码率最高的一路视频流
@@ -162,8 +243,8 @@ void FeedTab::playIndex(size_t i) {
                 for (auto& stream : result.dash.video) {
                     if (stream.base_url.empty()) continue;
                     if (stream.id > bestId) {
-                        bestId = stream.id;
-                        url    = stream.base_url;
+                        bestId  = stream.id;
+                        url     = stream.base_url;
                         backups = stream.backup_url;
                     }
                 }
@@ -187,17 +268,36 @@ void FeedTab::playIndex(size_t i) {
                     this->video->setBackupUrl(b, 0, -1, audios);
                 }
                 hasUrl = true;
-                this->video->hideOSD();
+                this->scheduleLoadWatchdog(seq);
             });
         },
-        [this](const std::string& error, int code) {
+        [this, seq](const std::string& error, int code) {
             brls::Logger::error("feed: url error {} {}", code, error);
-            brls::sync([this, error]() {
-                if (destroyed) return;
+            brls::sync([this, seq, error]() {
+                if (destroyed || seq != playSeq) return;
                 loadingUrl = false;
                 this->onError(error);
             });
         });
+}
+
+void FeedTab::scheduleLoadWatchdog(uint64_t seq) {
+    // 取流成功但 mpv 迟迟没有画面（CDN 403 / 解码失败 / 网络中断）时自动跳过，
+    // 避免出现「有标题、有进度，但画面全白」的状态。
+    std::thread([this, seq]() {
+        std::this_thread::sleep_for(std::chrono::seconds(8));
+        brls::sync([this, seq]() {
+            if (destroyed || seq != playSeq) return;
+            if (playStarted) return;
+            brls::Logger::error("feed: no picture after 8s, skip");
+            ++skipCount;
+            if (skipCount <= 3) {
+                this->playNext();
+            } else {
+                this->onError("连续多个视频无法播放，按“下”重试");
+            }
+        });
+    }).detach();
 }
 
 void FeedTab::playNext() {

@@ -29,7 +29,8 @@
         android:allowBackup="true"
         android:usesCleartextTraffic="true"
         android:hardwareAccelerated="true"
-        android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
+        android:resizeableActivity="true"
+        android:theme="@style/AppTheme">
 
         <activity android:name=".WiliwiliActivity"
             android:label="@string/app_name"

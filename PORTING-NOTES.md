@@ -131,6 +131,26 @@ Android 上改为：
 **(c) 顺带加固 HTTP 层**（`wiliwili/include/api/bilibili/util/http.hpp`）：传输层失败或 5xx 时自动重试
 （GET 2 次 / POST 1 次），并开启 TCP keepalive，减少切网/休眠后的整页失败。
 
+### 8. 挖孔屏黑边 / UI 没铺满
+
+现象：横屏进入后左侧（挖孔摄像头那一边）有一条黑边，底部系统栏区域也是黑的，界面没有铺满整屏。
+
+原因有两个，都是 Android 的默认窗口行为：
+
+1. 应用没有声明在**挖孔区域**内绘制，系统会把内容限制在摄像头之外（`layoutInDisplayCutoutMode` 默认为
+   `default`，横屏时会让出整条短边）；
+2. 窗口默认**为系统栏让位**（`decorFitsSystemWindows = true`），底部导航栏区域因此留黑。
+
+修复：
+
+- `res/values/styles.xml`：主题改为继承 `Theme.NoTitleBar.Fullscreen` 并设置黑色 windowBackground；
+- 新增 `res/values-v28/styles.xml`：追加 `android:windowLayoutInDisplayCutoutMode = shortEdges`；
+- `AndroidManifest.xml`：应用主题指向 `@style/AppTheme`，并加 `android:resizeableActivity="true"`
+  （避免大屏/多窗口下被系统按固定比例加黑边）；
+- `WiliwiliActivity.java`：`onCreate` 里前后各调用一次 `applyFullscreenWindow()` ——
+  API 28+ 设置 `LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES`，API 30+ 设置
+  `setDecorFitsSystemWindows(false)` 并用 `WindowInsetsController` 隐藏系统栏。
+
 ---
 
 ## 构建（Windows，已实测）

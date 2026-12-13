@@ -10,6 +10,8 @@
 #include <thread>
 #include <vector>
 
+#include <fmt/format.h>
+
 #include <borealis.hpp>
 #include <borealis/views/applet_frame.hpp>
 
@@ -27,19 +29,45 @@ namespace {
 // B 站常规 AAC 音轨编号：High → Medium → Low
 const int AAC_AUDIO_IDS[] = {30280, 30232, 30216};
 
-// 从音轨里挑一条能解码的：优先 AAC；杜比全景声(30250, AC-4)本项目 libmpv 解不出来，
-// 无损(30251, FLAC) 只作最后兜底。
-const bilibili::DashMedia* chooseAudio(const std::vector<bilibili::DashMedia>& audios) {
-    if (audios.empty()) return nullptr;
+// 从 playurl 结果里挑一条「本项目 libmpv 真能解」的音轨，并把它所有可用 url 收集起来。
+// 注意：杜比视频的音频不在 dash.audio 里，而在 dash.dolby_audio；Hi-Res 在 dash.flac_audio。
+// 之前只看 dash.audio，遇到这类视频就变成「只放视频、完全没有音轨」，也就是没声音。
+//
+// 优先级：AAC > 普通杜比(E-AC-3) > FLAC > dash.audio 里其它非 AC-4 的音轨。
+// 杜比全景声（dolby_type == 2 / AC-4）直接跳过：libmpv 没有 ac4 解码器，选中必然静音。
+void collectAudioUrls(const bilibili::VideoUrlResult& result, std::vector<std::string>& urls,
+                      std::string& picked) {
+    auto add = [&urls, &picked](const bilibili::DashMedia& m, const char* tag) {
+        if (m.base_url.empty()) return false;
+        urls.emplace_back(m.base_url);
+        urls.insert(urls.end(), m.backup_url.begin(), m.backup_url.end());
+        picked = fmt::format("{} id={} bw={}", tag, m.id, m.bandwidth);
+        return true;
+    };
+
+    // 1) 标准 AAC
     for (int id : AAC_AUDIO_IDS) {
-        for (auto& a : audios) {
-            if (a.id == id) return &a;
+        for (auto& a : result.dash.audio) {
+            if (a.id == id && add(a, "aac")) return;
         }
     }
-    for (auto& a : audios) {
-        if (a.id != 30250) return &a;
+    // 2) 普通杜比（E-AC-3，可解）；全景声跳过
+    if (result.dash.dolby_type != 2 && !result.dash.dolby_audio.empty()) {
+        const bilibili::DashMedia* best = &result.dash.dolby_audio.front();
+        for (auto& dm : result.dash.dolby_audio) {
+            if (dm.bandwidth > best->bandwidth) best = &dm;
+        }
+        if (add(*best, "dolby")) return;
     }
-    return &audios.front();
+    // 3) Hi-Res 无损（FLAC，可解）
+    if (result.dash.has_flac && add(result.dash.flac_audio, "flac")) return;
+    // 4) dash.audio 里剩下的（跳过 AC-4 30250）
+    for (auto& a : result.dash.audio) {
+        if (a.id != 30250 && add(a, "other")) return;
+    }
+    brls::Logger::error("feed: no decodable audio track (audio={} dolby={} type={} flac={})",
+                        result.dash.audio.size(), result.dash.dolby_audio.size(), result.dash.dolby_type,
+                        result.dash.has_flac);
 }
 
 std::string formatDuration(int seconds) {
@@ -86,17 +114,24 @@ View* FeedTab::getDefaultFocus() { return this->focusBox ? this->focusBox : this
 void FeedTab::draw(NVGcontext* vg, float x, float y, float width, float height, brls::Style style,
                    brls::FrameContext* ctx) {
     // 从播放器页返回时：这里每帧都会执行，正好用来检测「已经回到主界面」并恢复播放。
-    // （进播放器只暂停、不销毁；返回主界面不会触发 onShow，所以只能这样收尾）
-    // 注意：播放器退出流程里可能还会再 pause 一次，所以返回后 3 秒内持续确保处于播放状态。
+    // 播放器页退出时会 MPVCore::stop() + reset()，回来时 mpv 已经没有文件和音轨了，
+    // 单纯 resume() 是空操作（这也是「按 X 也不播放」的原因）——所以要重新拉流。
     const brls::Time nowUs = brls::getCPUTimeUsec();
     if (this->pausedForPlayer && brls::Application::getActivitiesStack().size() <= 1) {
         this->pausedForPlayer = false;
-        this->resumeUntilUs   = nowUs + 3000000;
-        brls::Logger::info("feed: back from player, ensure playing");
+        this->resumeUntilUs   = nowUs + 5000000;
+        if (MPVCore::instance().duration <= 0) {
+            brls::Logger::info("feed: back from player, mpv was reset -> replay from {}", this->pausedAtProgress);
+            this->replayCurrent();
+        } else {
+            brls::Logger::info("feed: back from player, ensure playing");
+        }
     }
     if (this->resumeUntilUs != 0) {
         if (nowUs < this->resumeUntilUs) {
-            if (this->hasUrl && !MPVCore::instance().isPlaying()) this->video->resume();
+            if (this->hasUrl && MPVCore::instance().duration > 0 && !MPVCore::instance().isPlaying()) {
+                this->video->resume();
+            }
         } else {
             this->resumeUntilUs = 0;
         }
@@ -192,12 +227,7 @@ void FeedTab::onCreate() {
         this->focusBox->registerAction(
             "播放/暂停", brls::ControllerButton::BUTTON_X,
             [this](View* view) {
-                if (!this->hasUrl) return true;
-                if (MPVCore::instance().isPlaying()) {
-                    this->video->pause();
-                } else {
-                    this->video->resume();
-                }
+                this->togglePlayPause();
                 return true;
             },
             false, false);
@@ -214,29 +244,25 @@ void FeedTab::onCreate() {
 
     // 注意：上下切换只注册在焦点层上，不要再注册到 Tab（AttachedView::registerTabAction
     // 会同时挂到侧栏图标上），否则焦点在侧栏时按上下会被这里抢走，导致无法选择侧栏项目。
-    // X（播放/暂停）和 Y（清空界面）不参与侧栏导航，额外挂一份到 Tab 上，
-    // 这样焦点停在侧栏、或者刚从播放器页面返回时也能用。
-    this->registerTabAction(
-        "播放/暂停", brls::ControllerButton::BUTTON_X,
-        [this](View* view) {
-            if (!this->hasUrl) return true;
-            this->pausedForPlayer = false;  // 手动干预后不再自动接管
-            this->resumeUntilUs   = 0;
-            if (MPVCore::instance().isPlaying()) {
-                this->video->pause();
-            } else {
-                this->video->resume();
-            }
-            return true;
-        },
-        false, false);
-    this->registerTabAction(
-        "清空界面", brls::ControllerButton::BUTTON_Y,
-        [this](View* view) {
-            this->toggleImmersive();
-            return true;
-        },
-        false, false);
+    // X（播放/暂停）和 Y（清空界面）不参与侧栏导航，额外挂到 Tab 项 + AutoTabFrame 上，
+    // 这样焦点停在任意侧栏图标、或者刚从播放器页面返回时也能响应。
+    auto togglePlay = [this](View* view) {
+        this->togglePlayPause();
+        return true;
+    };
+    auto toggleClean = [this](View* view) {
+        this->toggleImmersive();
+        return true;
+    };
+    this->registerTabAction("播放/暂停", brls::ControllerButton::BUTTON_X, togglePlay, false, false);
+    this->registerTabAction("清空界面", brls::ControllerButton::BUTTON_Y, toggleClean, false, false);
+
+    brls::View* frame = this;
+    while (frame && !dynamic_cast<AutoTabFrame*>(frame)) frame = frame->getParent();
+    if (frame) {
+        frame->registerAction("播放/暂停", brls::ControllerButton::BUTTON_X, togglePlay, true, false);
+        frame->registerAction("清空界面", brls::ControllerButton::BUTTON_Y, toggleClean, true, false);
+    }
 
     // 播完自动切下一个；出画面后重置跳过计数
     mpvSubscription = MPV_E->subscribe([this](MpvEventEnum event) {
@@ -349,11 +375,35 @@ void FeedTab::setImmersive(bool on) {
 
 void FeedTab::openFullscreen() {
     if (items.empty() || currentBvid.empty()) return;
-    int64_t progress = (int64_t) MPVCore::instance().video_progress;
-    brls::Logger::info("feed: open fullscreen player {} cid {} at {}", currentBvid, currentCid, progress);
+    this->pausedAtProgress = (int64_t) MPVCore::instance().video_progress;
+    brls::Logger::info("feed: open fullscreen player {} cid {} at {}", currentBvid, currentCid,
+                       this->pausedAtProgress);
     this->video->pause();
     pausedForPlayer = true;
-    Intent::openBV(currentBvid, currentCid, (int)progress);
+    Intent::openBV(currentBvid, currentCid, (int)this->pausedAtProgress);
+}
+
+void FeedTab::togglePlayPause() {
+    this->pausedForPlayer = false;  // 手动干预后不再自动接管
+    this->resumeUntilUs   = 0;
+    auto& core            = MPVCore::instance();
+    if (core.duration <= 0) {
+        // mpv 已经没有文件了（多半是刚从播放器页返回，那边退出时 stop+reset 过）
+        brls::Logger::info("feed: play/pause but no media, replay from {}", this->pausedAtProgress);
+        this->replayCurrent();
+        return;
+    }
+    if (core.isPlaying()) {
+        this->video->pause();
+    } else {
+        this->video->resume();
+    }
+}
+
+void FeedTab::replayCurrent() {
+    if (items.empty() || index >= items.size()) return;
+    // 播放器页退出时把 mpv stop+reset 了，这里按返回前的进度重新拉流播放
+    this->playIndex(index, this->pausedAtProgress > 0 ? this->pausedAtProgress : 0);
 }
 
 void FeedTab::requestList(bool refresh) {
@@ -397,7 +447,7 @@ void FeedTab::requestList(bool refresh) {
         });
 }
 
-void FeedTab::playIndex(size_t i) {
+void FeedTab::playIndex(size_t i, int64_t startSec) {
     if (destroyed || items.empty()) return;
     if (i >= items.size()) i = items.size() - 1;
     index = i;
@@ -412,12 +462,12 @@ void FeedTab::playIndex(size_t i) {
     playStarted            = false;
     loadingUrl             = true;
 
-    brls::Logger::info("feed: request url {}/{} {}", index + 1, items.size(), bvid);
+    brls::Logger::info("feed: request url {}/{} {} start={}", index + 1, items.size(), bvid, startSec);
 
     bilibili::BilibiliClient::get_video_url(
         bvid, cid, 80,
-        [this, target, seq, bvid](bilibili::VideoUrlResult result) {
-            brls::sync([this, target, seq, bvid, result]() {
+        [this, target, seq, bvid, startSec](bilibili::VideoUrlResult result) {
+            brls::sync([this, target, seq, bvid, startSec, result]() {
                 if (destroyed || seq != playSeq) return;
                 loadingUrl = false;
 
@@ -441,16 +491,16 @@ void FeedTab::playIndex(size_t i) {
                     return;
                 }
 
+                // 音轨：AAC → 普通杜比 → FLAC → 其它（跳过 AC-4）
                 std::vector<std::string> audios;
-                if (auto audio = chooseAudio(result.dash.audio)) {
-                    audios.emplace_back(audio->base_url);
-                    audios.insert(audios.end(), audio->backup_url.begin(), audio->backup_url.end());
-                }
+                std::string pickedAudio;
+                collectAudioUrls(result, audios, pickedAudio);
 
-                brls::Logger::info("feed: play {}/{} {} q={}", index + 1, items.size(), bvid, bestId);
-                this->video->setUrl(url, 0, -1, audios);
+                brls::Logger::info("feed: play {}/{} {} q={} start={} audio=[{}] ({})", index + 1,
+                                   items.size(), bvid, bestId, startSec, pickedAudio, audios.size());
+                this->video->setUrl(url, (int)startSec, -1, audios);
                 for (auto& b : backups) {
-                    this->video->setBackupUrl(b, 0, -1, audios);
+                    this->video->setBackupUrl(b, (int)startSec, -1, audios);
                 }
                 hasUrl = true;
                 this->scheduleLoadWatchdog(seq);

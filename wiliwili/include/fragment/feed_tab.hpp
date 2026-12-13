@@ -45,8 +45,14 @@ private:
     /// 拉取推荐流（feed_version = CLIENT_SELECTED 即客户端「精选」流）
     void requestList(bool refresh);
 
-    /// 播放列表中的第 i 个视频
-    void playIndex(size_t i);
+    /// 播放列表中的第 i 个视频（startSec > 0 时从该位置开始）
+    void playIndex(size_t i, int64_t startSec = 0);
+
+    /// 重新拉流并播放当前视频（用于从播放器页返回 —— 那边退出时会 stop+reset）
+    void replayCurrent();
+
+    /// 播放 / 暂停（没有媒体时会重新拉流）
+    void togglePlayPause();
 
     void playNext();
 
@@ -100,6 +106,8 @@ private:
     bool pausedForPlayer = false;
     /// 返回后到该时间点之前持续确保在播放（播放器退出流程可能再暂停一次）
     int64_t resumeUntilUs = 0;
+    /// 进播放器前的播放进度，返回后从这里重新拉流
+    int64_t pausedAtProgress = 0;
 
     /// 每次 playIndex 递增，用于丢弃过期的异步回调
     uint64_t playSeq = 0;

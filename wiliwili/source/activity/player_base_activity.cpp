@@ -697,6 +697,27 @@ void BasePlayerActivity::onVideoPlayUrl(const bilibili::VideoUrlResult& result) 
             brls::Logger::debug("Dash quality: {}; video: {}; audio: {}", videoUrlResult.quality, v.codecid, a.id);
         }
 
+        // dash.audio 为空时（杜比 / 无损视频），音轨在 dolby_audio / flac_audio 里。
+        // 之前这里直接跳过，等于不给 mpv 挂音轨 → 详情页没声音。
+        if (audios.empty()) {
+            if (result.dash.dolby_type != 2 && !result.dash.dolby_audio.empty()) {
+                const bilibili::DashMedia* best = &result.dash.dolby_audio.front();
+                for (auto& dm : result.dash.dolby_audio) {
+                    if (dm.bandwidth > best->bandwidth) best = &dm;
+                }
+                if (!best->base_url.empty()) {
+                    audios.emplace_back(best->base_url);
+                    audios.insert(audios.end(), best->backup_url.begin(), best->backup_url.end());
+                    brls::Logger::info("player: fallback to dolby audio id={} bw={}", best->id, best->bandwidth);
+                }
+            } else if (result.dash.has_flac && !result.dash.flac_audio.base_url.empty()) {
+                audios.emplace_back(result.dash.flac_audio.base_url);
+                audios.insert(audios.end(), result.dash.flac_audio.backup_url.begin(),
+                              result.dash.flac_audio.backup_url.end());
+                brls::Logger::info("player: fallback to flac audio");
+            }
+        }
+
         // 给播放器设置链接
         this->video->setUrl(v.base_url, start, end, audios);
 
@@ -704,6 +725,10 @@ void BasePlayerActivity::onVideoPlayUrl(const bilibili::VideoUrlResult& result) 
         for (const auto& backup_url : v.backup_url) {
             this->video->setBackupUrl(backup_url, start, end, audios);
         }
+
+        // dash 的音轨是独立网络流，取流失败（CDN 4xx）时 mpv 里就没有音轨 = 没声音。
+        // 交给 MPVCore 在播放开始后检查 aid，缺失时换候选地址重挂。
+        MPVCore::instance().ensureAudioTracks(audios);
     } else {
         // flv
         brls::Logger::debug("Video type: flv");

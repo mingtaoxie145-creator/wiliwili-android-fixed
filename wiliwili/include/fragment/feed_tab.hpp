@@ -117,6 +117,8 @@ private:
     int64_t resumeUntilUs = 0;
     /// 进播放器前的播放进度，返回后从这里重新拉流
     int64_t pausedAtProgress = 0;
+    /// 本次返回是否已经重新拉过流（避免每帧重复拉流）
+    bool replayAfterPlayer = false;
     /// 当前视频的音轨候选地址（base + 各 CDN 备份），用于逐个尝试兜底
     std::vector<std::string> audioCandidates;
     size_t audioTryIndex = 0;

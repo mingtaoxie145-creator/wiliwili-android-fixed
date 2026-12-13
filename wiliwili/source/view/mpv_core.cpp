@@ -12,6 +12,9 @@
 #include "utils/config_helper.hpp"
 #include "utils/number_helper.hpp"
 #include "utils/crash_helper.hpp"
+#include <chrono>
+#include <thread>
+
 #include "view/mpv_core.hpp"
 
 #ifdef MPV_BUNDLE_DLL
@@ -1217,6 +1220,33 @@ void MPVCore::addAudioFile(const std::string &url) {
     brls::Logger::info("addAudioFile: {}", url.substr(0, 96));
     // audio-add <url> [<flags>]：select 让它立刻成为当前音轨
     command_async("audio-add", url, "select");
+}
+
+void MPVCore::ensureAudioTracks(const std::vector<std::string> &candidates) {
+    if (candidates.empty()) return;
+    // 在后台线程等播放起来，再确认 mpv 是否真的挂上了音轨；不依赖 UI，
+    // 所以精选页和播放器页都能用同一条兜底逻辑。
+    std::thread([candidates]() {
+        size_t attempted = 0;
+        for (size_t i = 0; i < candidates.size(); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(i == 0 ? 2500 : 2000));
+            auto &core = MPVCore::instance();
+            int64_t aid = core.getInt("aid");
+            std::string codec = core.getString("audio-codec-name");
+            // aid>0 只说明有音轨对象；codec 为空说明这条音轨的数据流没打开，仍然没声音
+            if (aid > 0 && !codec.empty()) {
+                brls::Logger::info("ensureAudioTracks: ok (aid={} codec={}, candidates={})", aid, codec,
+                                   candidates.size());
+                return;
+            }
+            if (core.getInt("duration") <= 0 && attempted == 0) continue;  // 文件还没加载好，再等一轮
+            brls::Logger::warning("ensureAudioTracks: no audio (aid={} codec=[{}]), try candidate {}/{}", aid,
+                                  codec, i + 1, candidates.size());
+            core.addAudioFile(candidates[i]);
+            ++attempted;
+        }
+        brls::Logger::error("ensureAudioTracks: still no audio (tried {})", attempted);
+    }).detach();
 }
 
 void MPVCore::setVolume(int64_t value) {

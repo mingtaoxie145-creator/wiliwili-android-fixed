@@ -127,23 +127,14 @@ void FeedTab::draw(NVGcontext* vg, float x, float y, float width, float height, 
         if (p > 0) this->pausedAtProgress = p;
     }
     if (this->pausedForPlayer && brls::Application::getActivitiesStack().size() <= 1) {
-        this->pausedForPlayer = false;
-        this->resumeUntilUs   = nowUs + 5000000;
-        if (MPVCore::instance().duration <= 0) {
-            brls::Logger::info("feed: back from player, mpv was reset -> replay from {}", this->pausedAtProgress);
-            this->replayCurrent();
-        } else {
-            brls::Logger::info("feed: back from player, ensure playing");
-        }
-    }
-    if (this->resumeUntilUs != 0) {
-        if (nowUs < this->resumeUntilUs) {
-            if (this->hasUrl && MPVCore::instance().duration > 0 && !MPVCore::instance().isPlaying()) {
-                this->video->resume();
-            }
-        } else {
-            this->resumeUntilUs = 0;
-        }
+        // 播放器页退出时一定会 MPVCore::stop() + reset()（logout 日志里能看到返回瞬间
+        // 紧跟 MPV_STOP）。而 mpv 的 duration 属性在 stop 之后仍然保留旧值，
+        // 用 duration 判断「文件还在不在」是不可靠的 —— 所以这里直接无条件重新拉流。
+        this->pausedForPlayer   = false;
+        this->resumeUntilUs     = 0;
+        this->replayAfterPlayer = true;
+        brls::Logger::info("feed: back from player -> replay from {}", this->pausedAtProgress);
+        this->replayCurrent();
     }
 
     // 纯净模式什么都不额外绘制：mpv 的画面在界面之前画，这里再铺色会把它盖住。
@@ -583,8 +574,12 @@ void FeedTab::scheduleAudioAdd(uint64_t seq, int delayMs) {
             if (destroyed || seq != playSeq) return;
             auto& core = MPVCore::instance();
             int64_t aid = core.getInt("aid");
-            if (aid > 0) {
-                brls::Logger::info("feed: audio ok (aid={})", aid);
+            // 注意：aid>0 只代表"有一条音轨对象"，并不代表能出声。实测有视频
+            // aid=1 但 audio-codec-name 一直为空（这条音轨的数据流打不开），
+            // 表现就是没声音。所以要同时确认解码器已经起来了。
+            std::string codec = core.getString("audio-codec-name");
+            if (aid > 0 && !codec.empty()) {
+                brls::Logger::info("feed: audio ok (aid={} codec={})", aid, codec);
                 return;
             }
             if (this->audioTryIndex >= this->audioCandidates.size()) {
@@ -601,7 +596,8 @@ void FeedTab::scheduleAudioAdd(uint64_t seq, int delayMs) {
                 return;
             }
             const std::string& url = this->audioCandidates[this->audioTryIndex++];
-            brls::Logger::warning("feed: no audio (aid=0), try candidate {}/{}", this->audioTryIndex,
+            brls::Logger::warning("feed: no audio (aid={} codec=[{}]), try candidate {}/{}", aid, codec,
+                                  this->audioTryIndex,
                                   this->audioCandidates.size());
             core.addAudioFile(url);
             this->scheduleAudioAdd(seq, 1800);       // 再检查一次

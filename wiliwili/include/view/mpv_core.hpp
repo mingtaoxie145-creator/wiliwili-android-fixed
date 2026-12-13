@@ -192,6 +192,13 @@ public:
      */
     void addAudioFile(const std::string &url);
 
+    /**
+     * 播放开始后确认 mpv 里真的有音轨（aid>0），没有就按候选地址逐个 audio-add。
+     * dash 的音轨是独立网络流，CDN 返回 4xx 时 mpv 会静默地没有音轨 = 没声音。
+     * @param candidates 该音轨的 base + 各 CDN 备份地址
+     */
+    void ensureAudioTracks(const std::vector<std::string> &candidates);
+
     void setVolume(int64_t value);
     void setVolume(const std::string &value);
 

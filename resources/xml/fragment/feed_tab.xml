@@ -73,5 +73,26 @@
                 fontSize="24"
                 textColor="#FFFFFF"/>
     </brls:Box>
+    <!-- 右侧：评论区入口（点一下进视频页，评论就在下面） -->
+    <brls:Box
+            id="feed/comment"
+            positionType="absolute"
+            positionRight="34"
+            positionBottom="150"
+            backgroundColor="#E8FFFFFF"
+            cornerRadius="26"
+            paddingTop="12"
+            paddingBottom="12"
+            paddingLeft="20"
+            paddingRight="20"
+            axis="column"
+            alignItems="center"
+            wireframe="false">
+        <brls:Label
+                id="feed/comment/label"
+                fontSize="17"
+                textColor="#111111"
+                text="评论"/>
+    </brls:Box>
 
 </brls:Box>

@@ -104,6 +104,7 @@ private:
     BRLS_BIND(brls::Label, upLabel, "feed/up");
     BRLS_BIND(brls::Label, statLabel, "feed/stat");
     BRLS_BIND(brls::Label, indexLabel, "feed/index");
+    BRLS_BIND(brls::Box, commentBox, "feed/comment");
     BRLS_BIND(brls::Box, seekBox, "feed/seek/box");
     BRLS_BIND(brls::Label, seekLabel, "feed/seek");
 
@@ -153,6 +154,8 @@ private:
     /// 触摸手势方向（一个识别器里分流，避免互相抢手势）
     enum class GestureMode { NONE, SWITCH, SEEK };
     GestureMode gestureMode = GestureMode::NONE;
+    /// 上一次点击的时间（双击暂停用）
+    int64_t lastTapUs = 0;
     /// 拖动进度相关状态
     double seekBase  = 0.0;
     double seekSpan  = 120.0;

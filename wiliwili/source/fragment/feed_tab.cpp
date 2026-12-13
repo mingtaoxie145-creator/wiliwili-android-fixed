@@ -478,6 +478,19 @@ void FeedTab::onCreate() {
                     break;
                 }
                 case brls::GestureState::END: {
+                    // 原地点击（几乎没位移）：双击 = 播放/暂停
+                    if (this->gestureMode == GestureMode::NONE && std::fabs(dx) < 14.0f &&
+                        std::fabs(dy) < 14.0f) {
+                        const int64_t nowUs = (int64_t) brls::getCPUTimeUsec();
+                        if (this->lastTapUs != 0 && nowUs - this->lastTapUs < 400000) {
+                            this->lastTapUs = 0;
+                            brls::Logger::info("feed: double tap -> toggle play");
+                            this->togglePlayPause();
+                        } else {
+                            this->lastTapUs = nowUs;
+                        }
+                        break;
+                    }
                     if (this->gestureMode == GestureMode::SEEK) {
                         double dur    = core.duration;
                         double target = this->seekBase + (dx / w) * this->seekSpan;
@@ -511,6 +524,14 @@ void FeedTab::onCreate() {
         },
         brls::PanAxis::ANY));
 
+    // 左下角信息区 / 右侧评论按钮：点一下就进视频页（评论就在那页）
+    if (this->commentBox) {
+        this->commentBox->setFocusable(false);
+        this->commentBox->registerClickAction([this](View* view) {
+            this->openFullscreen();
+            return true;
+        });
+    }
     // 播完自动切下一个；出画面后重置跳过计数
     mpvSubscription = MPV_E->subscribe([this](MpvEventEnum event) {
         if (destroyed) return;

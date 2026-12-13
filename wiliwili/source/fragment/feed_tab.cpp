@@ -11,6 +11,7 @@
 #include <vector>
 
 #include <borealis.hpp>
+#include <borealis/views/applet_frame.hpp>
 
 #include "bilibili.h"
 #include "bilibili/result/video_detail_result.h"
@@ -86,7 +87,7 @@ void FeedTab::draw(NVGcontext* vg, float x, float y, float width, float height, 
                    brls::FrameContext* ctx) {
     AttachedView::draw(vg, x, y, width, height, style, ctx);
 
-    if (!this->hasUrl) return;
+    if (!this->hasUrl || this->immersive) return;
     auto& core = MPVCore::instance();
     double duration = core.duration;
     if (duration <= 0) return;
@@ -111,6 +112,7 @@ void FeedTab::draw(NVGcontext* vg, float x, float y, float width, float height, 
 }
 
 void FeedTab::clampContentWidth() {
+    if (this->immersive) return;  // 纯净模式下宽度由 setImmersive 接管
     // AutoTabFrame 给内容区的宽度是整屏宽度，但内容区整体右移了一个侧栏宽度，
     // 于是右侧会超出屏幕：播放器 OSD 最右边那一排按钮（音量/弹幕/清晰度）被切掉。
     // 这里按「整屏宽 - 内容区左边界」重新夹一次宽度。
@@ -160,6 +162,23 @@ void FeedTab::onCreate() {
                 return true;
             },
             true, true);
+        // Y：纯净模式开关（清空所有 UI，只留视频与弹幕）
+        this->focusBox->registerAction(
+            "清空界面", brls::ControllerButton::BUTTON_Y,
+            [this](View* view) {
+                this->toggleImmersive();
+                return true;
+            },
+            false, false);
+        // 纯净模式下 B 先退出纯净模式；非纯净模式交回默认（返回）
+        this->focusBox->registerAction(
+            "退出纯净模式", brls::ControllerButton::BUTTON_B,
+            [this](View* view) {
+                if (!this->immersive) return false;
+                this->setImmersive(false);
+                return true;
+            },
+            true, false);
     }
 
     // 注意：上下切换只注册在焦点层上，不要再注册到 Tab（AttachedView::registerTabAction
@@ -199,19 +218,78 @@ void FeedTab::onShow() {
         brls::sync([this]() {
             if (this->destroyed || !this->focusBox) return;
             brls::Application::giveFocus(this->focusBox);
-            this->clampContentWidth();
-            if (this->video) {
-                brls::Logger::debug("feed: video {}x{} at {}x{}, content {}x{}",
-                                    this->video->getWidth(), this->video->getHeight(),
-                                    this->video->getX(), this->video->getY(),
-                                    brls::Application::contentWidth, brls::Application::contentHeight);
+            if (this->immersive) {
+                this->setImmersive(true);  // 重新应用一次，防止布局刷新把侧栏/底栏带回来
+            } else {
+                this->clampContentWidth();
             }
+
         });
     }
 }
 
 void FeedTab::onHide() {
     if (hasUrl) this->video->pause();
+    // 离开本页时恢复界面，避免侧栏被藏起来后回不去
+    if (this->immersive) this->setImmersive(false);
+}
+
+void FeedTab::toggleImmersive() { this->setImmersive(!this->immersive); }
+
+void FeedTab::setImmersive(bool on) {
+    if (this->immersive == on) {
+        // 已经是目标状态：只在需要时补齐外部元素的可见性（布局刷新后可能被还原）
+        if (!on) return;
+    }
+    this->immersive = on;
+
+    // 1) 本页浮层文字 / 序号
+    brls::View* overlays[] = {(brls::View*)this->titleLabel, (brls::View*)this->upLabel,
+                              (brls::View*)this->statLabel, (brls::View*)this->indexLabel};
+    for (auto* v : overlays) {
+        if (v) v->setVisibility(on ? brls::Visibility::GONE : brls::Visibility::VISIBLE);
+    }
+
+    // 2) 左侧栏：AutoTabFrame 里的 auto_tab_frame/auto_sidebar（隐藏后内容区自动变宽）
+    brls::View* p = this;
+    while (p && !dynamic_cast<AutoTabFrame*>(p)) p = p->getParent();
+    if (auto* tabFrame = dynamic_cast<AutoTabFrame*>(p)) {
+        if (auto* sidebar = tabFrame->getView("auto_tab_frame/auto_sidebar")) {
+            sidebar->setVisibility(on ? brls::Visibility::GONE : brls::Visibility::VISIBLE);
+        }
+        // 2b) 主界面里与 AutoTabFrame 同级的浮动按钮（收件箱 / 设置）
+        if (auto* parent = dynamic_cast<brls::Box*>(tabFrame->getParent())) {
+            for (auto* child : parent->getChildren()) {
+                if (child == tabFrame || !child) continue;
+                child->setVisibility(on ? brls::Visibility::GONE : brls::Visibility::VISIBLE);
+            }
+        }
+    }
+
+    // 3) 底部提示栏（电量/时间/FPS + 按键提示）
+    brls::View* q = this;
+    while (q && !dynamic_cast<brls::AppletFrame*>(q)) q = q->getParent();
+    if (auto* frame = dynamic_cast<brls::AppletFrame*>(q)) {
+        frame->setFooterVisibility(on ? brls::Visibility::GONE : brls::Visibility::VISIBLE);
+    }
+
+    brls::Logger::info("feed: immersive {} (label x{})", on ? "on" : "off", this->getX());
+
+    // 4) 重新排版：侧栏隐藏后内容区会变宽，视频随之铺满整屏
+    brls::sync([this, on]() {
+        if (this->destroyed) return;
+        if (on) {
+            this->setWidth(brls::Application::contentWidth);
+            this->setHeight(brls::Application::contentHeight);
+        } else {
+            this->setHeight(brls::Application::contentHeight);
+            this->clampContentWidth();
+        }
+        if (this->video) {
+            brls::Logger::debug("feed: immersive video {}x{} at {}x{}", this->video->getWidth(),
+                                this->video->getHeight(), this->video->getX(), this->video->getY());
+        }
+    });
 }
 
 void FeedTab::openFullscreen() {

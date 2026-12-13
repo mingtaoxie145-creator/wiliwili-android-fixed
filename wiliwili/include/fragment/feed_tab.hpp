@@ -54,6 +54,11 @@ private:
     /// 全屏播放当前视频（进真正的播放器页面）
     void openFullscreen();
 
+    /// 纯净模式：隐藏侧栏 / 底部栏 / 所有文字与进度条，视频撑满屏幕，只留弹幕
+    void setImmersive(bool on);
+
+    void toggleImmersive();
+
     /// 刷新标题/UP 主/数据 浮层
     void updateOverlay();
 
@@ -82,6 +87,11 @@ private:
     bool playAfterLoad = false;
     bool destroyed     = false;
     bool hasUrl        = false;
+    /// 纯净模式（隐藏所有界面元素，只留视频与弹幕）
+    bool immersive     = false;
+    /// 进入纯净模式前的布局，退出时还原
+    float savedWidth  = 0;
+    float savedHeight = 0;
     /// 因为要进播放器页而主动暂停，回来后自动恢复
     bool pausedForPlayer = false;
 

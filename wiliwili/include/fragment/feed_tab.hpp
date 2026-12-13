@@ -75,6 +75,12 @@ private:
     /// 上下滑动切换：dir = +1 下一个，-1 上一个（带滑出/滑入动画）
     void switchWithAnimation(int dir);
 
+    /// 相对快进/快退（秒，负数回退）；LB/RB 与滑动进度共用
+    void seekBy(int64_t seconds);
+
+    /// 显示拖动进度提示（target 秒），hideHint=true 时隐藏
+    void updateSeekHint(double target, bool hideHint = false);
+
     /// 播放迟迟没有开始（取流失败 / 解码失败）时自动跳过
     void scheduleLoadWatchdog(uint64_t seq);
 
@@ -98,6 +104,8 @@ private:
     BRLS_BIND(brls::Label, upLabel, "feed/up");
     BRLS_BIND(brls::Label, statLabel, "feed/stat");
     BRLS_BIND(brls::Label, indexLabel, "feed/index");
+    BRLS_BIND(brls::Box, seekBox, "feed/seek/box");
+    BRLS_BIND(brls::Label, seekLabel, "feed/seek");
 
     std::vector<bilibili::RecommendVideoResult> items;
 
@@ -142,6 +150,13 @@ private:
     std::string currentBvid;
     uint64_t currentCid = 0;
 
+    /// 触摸手势方向（一个识别器里分流，避免互相抢手势）
+    enum class GestureMode { NONE, SWITCH, SEEK };
+    GestureMode gestureMode = GestureMode::NONE;
+    /// 拖动进度相关状态
+    double seekBase  = 0.0;
+    double seekSpan  = 120.0;
+    int64_t seekHintUntilUs = 0;
     /// 描述区滑动动画的当前位移
     brls::Animatable slideAnim{0.0f};
     /// 防止滑动动画的结束回调递归触发切换

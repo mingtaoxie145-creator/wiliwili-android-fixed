@@ -58,4 +58,20 @@
             fontSize="18"
             textColor="#FFFFFF"/>
 
+    <!-- 左右滑动拖动进度时显示的提示（默认隐藏） -->
+    <brls:Box
+            id="feed/seek/box"
+            positionType="absolute"
+            positionTop="48"
+            positionLeft="0"
+            width="100%"
+            justifyContent="center"
+            wireframe="false"
+            visibility="gone">
+        <brls:Label
+                id="feed/seek"
+                fontSize="24"
+                textColor="#FFFFFF"/>
+    </brls:Box>
+
 </brls:Box>

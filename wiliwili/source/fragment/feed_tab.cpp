@@ -206,6 +206,30 @@ void FeedTab::draw(NVGcontext* vg, float x, float y, float width, float height, 
     AttachedView::draw(vg, x, y, width, height, style, ctx);
 }
 
+void FeedTab::seekBy(int64_t seconds) {
+    auto& core = MPVCore::instance();
+    if (core.duration <= 0 || !this->hasUrl) return;
+    int64_t cur = (int64_t) core.video_progress;
+    int64_t tgt = cur + seconds;
+    if (tgt < 0) tgt = 0;
+    if (tgt > (int64_t) core.duration) tgt = (int64_t) core.duration - 1;
+    brls::Logger::info("feed: seek {} {} -> {}", seconds > 0 ? "+" : "", seconds, tgt);
+    core.seek(tgt);
+    this->updateSeekHint((double) tgt);
+}
+
+void FeedTab::updateSeekHint(double target, bool hideHint) {
+    if (!this->seekBox || !this->seekLabel) return;
+    if (hideHint) {
+        this->seekBox->setVisibility(brls::Visibility::GONE);
+        return;
+    }
+    auto& core = MPVCore::instance();
+    double dur = core.duration;
+    this->seekLabel->setText(formatDuration((int) target) + " / " + formatDuration((int) dur));
+    this->seekBox->setVisibility(brls::Visibility::VISIBLE);
+}
+
 void FeedTab::switchWithAnimation(int dir) {
     if (items.empty() || this->switching) return;
     this->switching = true;
@@ -324,6 +348,20 @@ void FeedTab::onCreate() {
     this->registerTabAction("播放/暂停", brls::ControllerButton::BUTTON_X, togglePlay, false, false);
     this->registerTabAction("清空界面", brls::ControllerButton::BUTTON_Y, toggleClean, false, false);
 
+    // 手柄 LB / RB：快退 / 快进 15 秒
+    auto seekBack = [this](View* view) {
+        this->seekBy(-15);
+        return true;
+    };
+    auto seekFwd = [this](View* view) {
+        this->seekBy(15);
+        return true;
+    };
+    if (this->focusBox) {
+        this->focusBox->registerAction("快退15秒", brls::ControllerButton::BUTTON_LB, seekBack, false, false);
+        this->focusBox->registerAction("快进15秒", brls::ControllerButton::BUTTON_RB, seekFwd, false, false);
+    }
+
     brls::View* frame = this;
     while (frame && !dynamic_cast<AutoTabFrame*>(frame)) frame = frame->getParent();
     if (frame) {
@@ -331,16 +369,44 @@ void FeedTab::onCreate() {
         frame->registerAction("清空界面", brls::ControllerButton::BUTTON_Y, toggleClean, true, false);
     }
 
-    // 触屏上下滑动切换视频（手柄 ↑/↓ 与键盘上下键仍然可用）。
-    // 手指拖动时描述区跟着走并淡出，松手超过阈值就切换并播放滑出/滑入动画。
+    // 触屏手势：一个识别器里按方向分流，避免上下/左右两个识别器互相抢手势。
+    //   |dy| > |dx| → 上下滑动切换视频（描述区跟手并淡出）
+    //   |dx| > |dy| → 左右滑动拖动进度（松手才 seek）
     this->addGestureRecognizer(new brls::PanGestureRecognizer(
         [this](brls::PanGestureStatus status, brls::Sound* sound) {
-            float h = this->getHeight() > 1.0f ? this->getHeight() : 720.0f;
+            float w   = this->getWidth() > 1.0f ? this->getWidth() : 1280.0f;
+            float h   = this->getHeight() > 1.0f ? this->getHeight() : 720.0f;
+            auto& core = MPVCore::instance();
+            float dx  = status.position.x - status.startPosition.x;
+            float dy  = status.position.y - status.startPosition.y;
+
             switch (status.state) {
-                case brls::GestureState::START:
+                case brls::GestureState::START: {
+                    this->gestureMode = GestureMode::NONE;
+                    if (core.duration > 0) {
+                        this->seekBase = core.video_progress;
+                        // 整屏宽度对应的秒数：短视频约等于全长，长视频最多 2 分钟
+                        this->seekSpan = std::min(120.0, (double) core.duration);
+                    }
+                    break;
+                }
                 case brls::GestureState::STAY: {
-                    float dy = status.position.y - status.startPosition.y;
-                    if (this->infoBox) {
+                    if (this->gestureMode == GestureMode::NONE) {
+                        if (std::fabs(dx) > std::fabs(dy) + 6.0f) {
+                            this->gestureMode = GestureMode::SEEK;
+                        } else if (std::fabs(dy) > std::fabs(dx) + 6.0f) {
+                            this->gestureMode = GestureMode::SWITCH;
+                        }
+                    }
+                    if (this->gestureMode == GestureMode::SEEK) {
+                        double dur = core.duration;
+                        if (dur > 0) {
+                            double target = this->seekBase + (dx / w) * this->seekSpan;
+                            if (target < 0) target = 0;
+                            if (target > dur) target = dur;
+                            this->updateSeekHint(target);
+                        }
+                    } else if (this->gestureMode == GestureMode::SWITCH && this->infoBox) {
                         this->infoBox->setTranslationY(dy);
                         float a = 1.0f - std::min(1.0f, std::fabs(dy) / (h * 0.45f));
                         this->infoBox->setAlpha(a < 0.15f ? 0.15f : a);
@@ -348,25 +414,38 @@ void FeedTab::onCreate() {
                     break;
                 }
                 case brls::GestureState::END: {
-                    float dy = status.position.y - status.startPosition.y;
-                    brls::Logger::debug("feed: swipe end dy={} h={}", dy, h);
-                    // 横屏时内容区高度不一定等于屏幕高度，阈值取固定值与比例的较大者
-                    const float TH = std::max(110.0f, h * 0.12f);
-                    if (dy < -TH) {
-                        this->switchWithAnimation(1);   // 上滑 → 下一个
-                    } else if (dy > TH) {
-                        this->switchWithAnimation(-1);  // 下滑 → 上一个
-                    } else if (this->infoBox) {
-                        this->infoBox->setTranslationY(0.0f);
-                        this->infoBox->setAlpha(1.0f);
+                    if (this->gestureMode == GestureMode::SEEK) {
+                        double dur    = core.duration;
+                        double target = this->seekBase + (dx / w) * this->seekSpan;
+                        if (target < 0) target = 0;
+                        if (dur > 0 && target > dur) target = dur;
+                        brls::Logger::info("feed: swipe seek dx={} -> {}s", (int) dx, (int64_t) target);
+                        if (dur > 0) core.seek((int64_t) target);
+                        std::thread([this]() {
+                            std::this_thread::sleep_for(std::chrono::milliseconds(600));
+                            brls::sync([this]() {
+                                if (!this->destroyed) this->updateSeekHint(0, true);
+                            });
+                        }).detach();
+                    } else if (this->gestureMode == GestureMode::SWITCH) {
+                        const float TH = std::max(110.0f, h * 0.12f);
+                        if (dy < -TH) {
+                            this->switchWithAnimation(1);   // 上滑 → 下一个
+                        } else if (dy > TH) {
+                            this->switchWithAnimation(-1);  // 下滑 → 上一个
+                        } else if (this->infoBox) {
+                            this->infoBox->setTranslationY(0.0f);
+                            this->infoBox->setAlpha(1.0f);
+                        }
                     }
+                    this->gestureMode = GestureMode::NONE;
                     break;
                 }
                 default:
                     break;
             }
         },
-        brls::PanAxis::VERTICAL));
+        brls::PanAxis::ANY));
 
     // 播完自动切下一个；出画面后重置跳过计数
     mpvSubscription = MPV_E->subscribe([this](MpvEventEnum event) {

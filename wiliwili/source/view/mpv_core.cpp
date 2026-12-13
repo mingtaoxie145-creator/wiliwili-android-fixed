@@ -411,10 +411,6 @@ void MPVCore::init() {
     // log
     // mpvSetOptionString(mpv, "msg-level", "ffmpeg=trace");
     // mpvSetOptionString(mpv, "msg-level", "all=no");
-#if defined(WILIWILI_MPV_VERBOSE_LOG)
-    // 诊断用：把 mpv 自己的日志（音轨加载失败原因等）输出到 logcat
-    mpvSetOptionString(mpv, "msg-level", "all=v");
-#endif
     if (MPVCore::TERMINAL) {
         mpvSetOptionString(mpv, "terminal", "yes");
         if (brls::Logger::getLogLevel() >= brls::LogLevel::LOG_DEBUG) {
@@ -426,6 +422,9 @@ void MPVCore::init() {
         mpvTerminateDestroy(mpv);
         brls::fatal("Could not initialize mpv context");
     }
+
+    // 诊断：接收 mpv 自身的日志（默认不请求就不会有 LOG_MESSAGE 事件）
+    mpv_request_log_messages(mpv, "info");
 
     // set observe properties
     check_error(mpvObserveProperty(mpv, 1, "core-idle", MPV_FORMAT_FLAG));
@@ -942,17 +941,8 @@ void MPVCore::eventMainLoop() {
                 return;
             case MPV_EVENT_LOG_MESSAGE: {
                 auto log = (mpv_event_log_message *)event->data;
-                if (log->log_level <= MPV_LOG_LEVEL_ERROR) {
-                    brls::Logger::error("{}: {}", log->prefix, log->text);
-                } else if (log->log_level <= MPV_LOG_LEVEL_WARN) {
-                    brls::Logger::warning("{}: {}", log->prefix, log->text);
-                } else if (log->log_level <= MPV_LOG_LEVEL_INFO) {
-                    brls::Logger::info("{}: {}", log->prefix, log->text);
-                } else if (log->log_level <= MPV_LOG_LEVEL_V) {
-                    brls::Logger::debug("{}: {}", log->prefix, log->text);
-                } else {
-                    brls::Logger::verbose("{}: {}", log->prefix, log->text);
-                }
+                // 诊断：全部按 info 输出，避免 debug 级别被过滤
+                brls::Logger::info("mpv[{}] {}", log->prefix, log->text);
             } break;
             case MPV_EVENT_FILE_LOADED:
                 brls::Logger::info("========> MPV_EVENT_FILE_LOADED");
@@ -1217,7 +1207,7 @@ void MPVCore::setBackupUrl(const std::string &url, const std::string &extra) { t
 
 void MPVCore::addAudioFile(const std::string &url) {
     if (url.empty()) return;
-    brls::Logger::info("addAudioFile: {}", url.substr(0, 96));
+    brls::Logger::info("addAudioFile: {}", url.substr(0, 140));
     // audio-add <url> [<flags>]：select 让它立刻成为当前音轨
     command_async("audio-add", url, "select");
 }
@@ -1229,7 +1219,7 @@ void MPVCore::ensureAudioTracks(const std::vector<std::string> &candidates) {
     std::thread([candidates]() {
         size_t attempted = 0;
         for (size_t i = 0; i < candidates.size(); ++i) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(i == 0 ? 2500 : 2000));
+            std::this_thread::sleep_for(std::chrono::milliseconds(i == 0 ? 1500 : 1200));
             auto &core = MPVCore::instance();
             int64_t aid = core.getInt("aid");
             std::string codec = core.getString("audio-codec-name");

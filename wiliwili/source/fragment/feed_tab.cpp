@@ -4,6 +4,7 @@
 
 #include "fragment/feed_tab.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <string>
@@ -29,6 +30,33 @@ namespace {
 // B 站常规 AAC 音轨编号：High → Medium → Low
 const int AAC_AUDIO_IDS[] = {30280, 30232, 30216};
 
+
+// 同一份音轨在多个镜像域名上都有。实测某些节点在特定网络下**连不通**
+// （mpv 日志里是 "Failed to open"/"Can not open external file"），换一个镜像域名
+// 往往就能取到。这里给候选列表补充"换镜像域名、保留路径与签名参数"的变体，
+// 作为最后兜底（签名里的 os/og 与新域名不一致时会被拒，失败了也无副作用）。
+const char* AUDIO_MIRROR_HOSTS[] = {
+    "upos-sz-mirrorali.bilivideo.com", "upos-sz-mirrorhw.bilivideo.com",
+    "upos-sz-mirrorcos.bilivideo.com", "upos-sz-mirror08c.bilivideo.com",
+};
+
+void appendMirrorVariants(const std::string& url, std::vector<std::string>& out) {
+    auto schemePos = url.find("://");
+    if (schemePos == std::string::npos) return;
+    auto hostStart = schemePos + 3;
+    auto pathPos   = url.find('/', hostStart);
+    if (pathPos == std::string::npos) return;
+    std::string prefix = url.substr(0, hostStart);
+    std::string host   = url.substr(hostStart, pathPos - hostStart);
+    std::string rest   = url.substr(pathPos);
+    if (host.find("bilivideo") == std::string::npos) return;
+    for (auto* h : AUDIO_MIRROR_HOSTS) {
+        std::string v = prefix + h + rest;
+        if (v == url) continue;
+        if (std::find(out.begin(), out.end(), v) == out.end()) out.emplace_back(v);
+    }
+}
+
 // 从 playurl 结果里挑一条「本项目 libmpv 真能解」的音轨，并把它所有可用 url 收集起来。
 // 注意：杜比视频的音频不在 dash.audio 里，而在 dash.dolby_audio；Hi-Res 在 dash.flac_audio。
 // 之前只看 dash.audio，遇到这类视频就变成「只放视频、完全没有音轨」，也就是没声音。
@@ -46,6 +74,8 @@ void collectAudioUrls(const bilibili::VideoUrlResult& result, std::vector<std::s
             if (!b.empty()) urls.emplace_back(b);
         }
         picked = fmt::format("{} id={} bw={} urls={}", tag, m.id, m.bandwidth, urls.size());
+        // 追加镜像域名变体（放在最后，只在原始地址都失败时才会被用到）
+        appendMirrorVariants(m.base_url, urls);
         return true;
     };
 
@@ -513,15 +543,19 @@ void FeedTab::playIndex(size_t i, int64_t startSec, bool isRetry) {
                 std::string pickedAudio;
                 collectAudioUrls(result, audioUrls, pickedAudio);
 
-                // 只把主地址作为 --audio-file 挂上（多挂几份会让选轨不可预期），
-                // 其余 CDN 备份存起来，出现 aid=0 时再逐个 audio-add 兜底。
                 this->audioCandidates = audioUrls;
                 this->audioTryIndex   = audioUrls.empty() ? 0 : 1;
                 this->audioRetryCount = 0;
+
+                std::vector<std::string> videoCandidates;
+                videoCandidates.emplace_back(url);
+                for (auto& b : backups) videoCandidates.emplace_back(b);
+                if (!fallbackUrl.empty() && fallbackUrl != url) videoCandidates.emplace_back(fallbackUrl);
+
                 std::vector<std::string> audios;
                 if (!audioUrls.empty()) audios.emplace_back(audioUrls.front());
 
-                brls::Logger::info("feed: play {}/{} {} q={} start={} audio=[{}] (candidates={})", index + 1,
+                brls::Logger::info("feed: play {}/{} {} q={} start={} audio=[{}] candidates={}", index + 1,
                                    items.size(), bvid, bestId, startSec, pickedAudio, audioUrls.size());
                 this->video->setUrl(url, (int)startSec, -1, audios);
                 for (auto& b : backups) {
@@ -529,7 +563,7 @@ void FeedTab::playIndex(size_t i, int64_t startSec, bool isRetry) {
                 }
                 hasUrl = true;
                 this->scheduleLoadWatchdog(seq);
-                this->scheduleAudioAdd(seq, 2500);
+                this->scheduleAudioAdd(seq, 1200);
                 this->scheduleAudioCheck(seq, 6000);
             });
         },
@@ -600,7 +634,7 @@ void FeedTab::scheduleAudioAdd(uint64_t seq, int delayMs) {
                                   this->audioTryIndex,
                                   this->audioCandidates.size());
             core.addAudioFile(url);
-            this->scheduleAudioAdd(seq, 1800);       // 再检查一次
+            this->scheduleAudioAdd(seq, 1200);       // 再检查一次
             this->scheduleAudioCheck(seq, 2400);
         });
     }).detach();
@@ -626,7 +660,7 @@ void FeedTab::retryAudioWithFreshUrl(uint64_t seq) {
                 this->audioCandidates = urls;
                 this->audioTryIndex   = 1;
                 MPVCore::instance().addAudioFile(urls.front());
-                this->scheduleAudioAdd(seq, 2000);
+                this->scheduleAudioAdd(seq, 1400);
                 this->scheduleAudioCheck(seq, 2600);
             });
         },

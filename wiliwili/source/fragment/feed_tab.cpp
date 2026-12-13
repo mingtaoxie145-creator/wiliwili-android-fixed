@@ -4,8 +4,6 @@
 
 #include "fragment/feed_tab.hpp"
 
-#define FEED_TEST_HOOK 1
-
 #include <chrono>
 #include <cmath>
 #include <string>
@@ -279,19 +277,7 @@ void FeedTab::onShow() {
             } else {
                 this->clampContentWidth();
             }
-#ifdef FEED_TEST_HOOK
-            // 仅自动化测试：10s 进纯净模式，16s 退出（验证布局能否正确还原）
-            static bool tested = false;
-            if (!tested) {
-                tested = true;
-                std::thread([this]() {
-                    std::this_thread::sleep_for(std::chrono::seconds(10));
-                    brls::sync([this]() { if (!this->destroyed) this->setImmersive(true); });
-                    std::this_thread::sleep_for(std::chrono::seconds(6));
-                    brls::sync([this]() { if (!this->destroyed) this->setImmersive(false); });
-                }).detach();
-            }
-#endif
+
         });
     }
 }

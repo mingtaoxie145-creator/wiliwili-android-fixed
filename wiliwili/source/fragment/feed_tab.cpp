@@ -85,6 +85,26 @@ View* FeedTab::getDefaultFocus() { return this->focusBox ? this->focusBox : this
 // 这里自己在浮层下方画一条进度条 + 时间，保证任何状态下都能看到播放进度。
 void FeedTab::draw(NVGcontext* vg, float x, float y, float width, float height, brls::Style style,
                    brls::FrameContext* ctx) {
+    // 从播放器页返回时：这里每帧都会执行，正好用来检测「已经回到主界面」并恢复播放。
+    // （进播放器只暂停、不销毁；返回主界面不会触发 onShow，所以只能这样收尾）
+    // 注意：播放器退出流程里可能还会再 pause 一次，所以返回后 3 秒内持续确保处于播放状态。
+    const brls::Time nowUs = brls::getCPUTimeUsec();
+    if (this->pausedForPlayer && brls::Application::getActivitiesStack().size() <= 1) {
+        this->pausedForPlayer = false;
+        this->resumeUntilUs   = nowUs + 3000000;
+        brls::Logger::info("feed: back from player, ensure playing");
+    }
+    if (this->resumeUntilUs != 0) {
+        if (nowUs < this->resumeUntilUs) {
+            if (this->hasUrl && !MPVCore::instance().isPlaying()) this->video->resume();
+        } else {
+            this->resumeUntilUs = 0;
+        }
+    }
+
+    // 纯净模式什么都不额外绘制：mpv 的画面在界面之前画，这里再铺色会把它盖住。
+    // 侧栏用 GONE 隐藏（根节点是 grow 布局，隐藏后内容区自动变宽，不需要手改尺寸）。
+
     AttachedView::draw(vg, x, y, width, height, style, ctx);
 
     if (!this->hasUrl || this->immersive) return;
@@ -168,6 +188,19 @@ void FeedTab::onCreate() {
                 return true;
             },
             false, false);
+        // X：播放 / 暂停（精选页没有播放器自带的控制条，这里给一个按键）
+        this->focusBox->registerAction(
+            "播放/暂停", brls::ControllerButton::BUTTON_X,
+            [this](View* view) {
+                if (!this->hasUrl) return true;
+                if (MPVCore::instance().isPlaying()) {
+                    this->video->pause();
+                } else {
+                    this->video->resume();
+                }
+                return true;
+            },
+            false, false);
         // 纯净模式下 B 先退出纯净模式；非纯净模式交回默认（返回）
         this->focusBox->registerAction(
             "退出纯净模式", brls::ControllerButton::BUTTON_B,
@@ -223,6 +256,7 @@ void FeedTab::onShow() {
             }
 
 
+
         });
     }
 }
@@ -246,14 +280,14 @@ void FeedTab::setImmersive(bool on) {
         if (v) v->setVisibility(on ? brls::Visibility::GONE : brls::Visibility::VISIBLE);
     }
 
-    // 2) 左侧栏用 alpha 隐藏。
-    //    这里刻意不碰任何尺寸和可见性（GONE）：GONE 会让 AutoTabFrame 重排，
-    //    恢复时侧栏会被挤乱；改宽度还会让播放器画不出画面。
+    // 2) 左侧栏：用 GONE 隐藏。
+    //    根节点是 grow 布局（宽度由父容器分配，不再手动设绝对宽度），
+    //    所以隐藏后内容区会自动占满整屏，恢复时也能正常让出 100px。
     brls::View* p = this;
     while (p && !dynamic_cast<AutoTabFrame*>(p)) p = p->getParent();
     if (auto* tabFrame = dynamic_cast<AutoTabFrame*>(p)) {
         if (auto* sidebar = tabFrame->getView("auto_tab_frame/auto_sidebar")) {
-            sidebar->setAlpha(on ? 0.f : 1.f);
+            sidebar->setVisibility(on ? brls::Visibility::GONE : brls::Visibility::VISIBLE);
         }
         // 与 AutoTabFrame 同级的浮动按钮（收件箱 / 设置）是绝对定位，隐藏不影响布局。
         // 记下原可见性，退出时逐个还原。

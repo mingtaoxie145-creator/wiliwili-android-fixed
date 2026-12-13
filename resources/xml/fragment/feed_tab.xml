@@ -24,11 +24,12 @@
             height="100%"
             wireframe="false"/>
 
-    <!-- 左下角：标题 / UP 主 / 数据（上移，避开播放器自带的进度条等控件） -->
+    <!-- 左下角：标题 / UP 主 / 数据（进度条已移除，整体下移贴底） -->
     <brls:Box
+            id="feed/info"
             positionType="absolute"
             positionLeft="40"
-            positionBottom="130"
+            positionBottom="44"
             width="900"
             axis="column"
             wireframe="false">

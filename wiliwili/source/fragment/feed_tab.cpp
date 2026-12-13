@@ -14,6 +14,7 @@
 #include <fmt/format.h>
 
 #include <borealis.hpp>
+#include <borealis/core/touch/pan_gesture.hpp>
 #include <borealis/views/applet_frame.hpp>
 
 #include "bilibili.h"
@@ -143,7 +144,24 @@ FeedTab::FeedTab() {
     if (this->video) {
         this->video->setTvControlMode(false);
         this->video->setHideHighlightBackground(true);
+        // 精选页不要播放器那套 OSD：暂停时中央的三角形、底部进度条都在里面
+        this->video->setHideOSDAlways(true);
+        this->video->hideVideoProgressSlider();
+        this->video->hideCenterHint();
+        this->video->hideStatusLabel();
+        this->video->hideHighlightLineSetting();
+        this->video->hideBottomLineSetting();
+        VideoView::HIGHLIGHT_PROGRESS_BAR = false;
     }
+
+    // 滑动切换动画：描述区跟着手指位移并淡出，切换后在另一侧滑入
+    this->slideAnim.setTickCallback([this]() {
+        if (!this->infoBox) return;
+        float v = this->slideAnim.getValue();
+        this->infoBox->setTranslationY(v);
+        float a = 1.0f - std::min(1.0f, std::fabs(v) / 120.0f);
+        this->infoBox->setAlpha(a < 0.05f ? 0.05f : a);
+    });
 }
 
 FeedTab::~FeedTab() {
@@ -186,29 +204,33 @@ void FeedTab::draw(NVGcontext* vg, float x, float y, float width, float height, 
     // 侧栏用 GONE 隐藏（根节点是 grow 布局，隐藏后内容区自动变宽，不需要手改尺寸）。
 
     AttachedView::draw(vg, x, y, width, height, style, ctx);
+}
 
-    if (!this->hasUrl || this->immersive) return;
-    auto& core = MPVCore::instance();
-    double duration = core.duration;
-    if (duration <= 0) return;
-    float fraction = (float)(core.video_progress / duration);
-    fraction       = fraction < 0.f ? 0.f : (fraction > 1.f ? 1.f : fraction);
-
-    const float barW = width - 80.f;
-    const float barX = x + 40.f;
-    const float barY = y + height - 10.f;
-
-    nvgBeginPath(vg);
-    nvgRoundedRect(vg, barX, barY, barW, 4.f, 2.f);
-    nvgFillColor(vg, nvgRGBAf(1.f, 1.f, 1.f, 0.28f));
-    nvgFill(vg);
-
-    if (fraction > 0.f) {
-        nvgBeginPath(vg);
-        nvgRoundedRect(vg, barX, barY, barW * fraction, 4.f, 2.f);
-        nvgFillColor(vg, nvgRGBAf(0.984f, 0.447f, 0.6f, 1.f));  // #FB7299
-        nvgFill(vg);
-    }
+void FeedTab::switchWithAnimation(int dir) {
+    if (items.empty() || this->switching) return;
+    this->switching = true;
+    // dir > 0：手指上滑 → 旧内容向上滑出，新内容从下方滑入
+    const float H = 150.0f;
+    this->slideAnim.reset(0.0f);
+    this->slideAnim.addStep(-dir * H, 130, brls::EasingFunction::quadraticOut);
+    // 注意：必须在回调里换掉 endCallback，否则第二次动画结束又会触发切换，
+    // 变成「一直疯狂切视频」的循环。
+    this->slideAnim.setEndCallback([this, dir, H](bool finished) {
+        if (!finished) {
+            this->switching = false;
+            return;
+        }
+        if (dir > 0) {
+            this->playNext();
+        } else {
+            this->playPrev();
+        }
+        this->slideAnim.reset(dir * H);
+        this->slideAnim.addStep(0.0f, 170, brls::EasingFunction::quadraticOut);
+        this->slideAnim.setEndCallback([this](bool) { this->switching = false; });
+        this->slideAnim.start();
+    });
+    this->slideAnim.start();
 }
 
 void FeedTab::clampContentWidth() {
@@ -308,6 +330,43 @@ void FeedTab::onCreate() {
         frame->registerAction("播放/暂停", brls::ControllerButton::BUTTON_X, togglePlay, true, false);
         frame->registerAction("清空界面", brls::ControllerButton::BUTTON_Y, toggleClean, true, false);
     }
+
+    // 触屏上下滑动切换视频（手柄 ↑/↓ 与键盘上下键仍然可用）。
+    // 手指拖动时描述区跟着走并淡出，松手超过阈值就切换并播放滑出/滑入动画。
+    this->addGestureRecognizer(new brls::PanGestureRecognizer(
+        [this](brls::PanGestureStatus status, brls::Sound* sound) {
+            float h = this->getHeight() > 1.0f ? this->getHeight() : 720.0f;
+            switch (status.state) {
+                case brls::GestureState::START:
+                case brls::GestureState::STAY: {
+                    float dy = status.position.y - status.startPosition.y;
+                    if (this->infoBox) {
+                        this->infoBox->setTranslationY(dy);
+                        float a = 1.0f - std::min(1.0f, std::fabs(dy) / (h * 0.45f));
+                        this->infoBox->setAlpha(a < 0.15f ? 0.15f : a);
+                    }
+                    break;
+                }
+                case brls::GestureState::END: {
+                    float dy = status.position.y - status.startPosition.y;
+                    brls::Logger::debug("feed: swipe end dy={} h={}", dy, h);
+                    // 横屏时内容区高度不一定等于屏幕高度，阈值取固定值与比例的较大者
+                    const float TH = std::max(110.0f, h * 0.12f);
+                    if (dy < -TH) {
+                        this->switchWithAnimation(1);   // 上滑 → 下一个
+                    } else if (dy > TH) {
+                        this->switchWithAnimation(-1);  // 下滑 → 上一个
+                    } else if (this->infoBox) {
+                        this->infoBox->setTranslationY(0.0f);
+                        this->infoBox->setAlpha(1.0f);
+                    }
+                    break;
+                }
+                default:
+                    break;
+            }
+        },
+        brls::PanAxis::VERTICAL));
 
     // 播完自动切下一个；出画面后重置跳过计数
     mpvSubscription = MPV_E->subscribe([this](MpvEventEnum event) {

@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include <borealis/core/animation.hpp>
 #include <borealis/core/event.hpp>
 
 #include "api/bilibili/result/home_result.h"
@@ -71,6 +72,9 @@ private:
 
     void onError(const std::string& error);
 
+    /// 上下滑动切换：dir = +1 下一个，-1 上一个（带滑出/滑入动画）
+    void switchWithAnimation(int dir);
+
     /// 播放迟迟没有开始（取流失败 / 解码失败）时自动跳过
     void scheduleLoadWatchdog(uint64_t seq);
 
@@ -88,6 +92,8 @@ private:
 
     BRLS_BIND(VideoView, video, "feed/video");
     BRLS_BIND(brls::Box, focusBox, "feed/focus");
+    /// 描述区容器（滑动切换时做位移/淡出动画）
+    BRLS_BIND(brls::Box, infoBox, "feed/info");
     BRLS_BIND(brls::Label, titleLabel, "feed/title");
     BRLS_BIND(brls::Label, upLabel, "feed/up");
     BRLS_BIND(brls::Label, statLabel, "feed/stat");
@@ -135,6 +141,11 @@ private:
     /// 当前（或正在请求的）视频信息
     std::string currentBvid;
     uint64_t currentCid = 0;
+
+    /// 描述区滑动动画的当前位移
+    brls::Animatable slideAnim{0.0f};
+    /// 防止滑动动画的结束回调递归触发切换
+    bool switching = false;
 
     brls::Event<MpvEventEnum>::Subscription mpvSubscription{};
     bool subscribed = false;

@@ -901,6 +901,10 @@ int64_t VideoView::getLastPlayedPosition() const { return lastPlayedPosition; }
 
 /// OSD
 void VideoView::showOSD(bool temp) {
+    if (this->hide_osd_always) {
+        this->hideOSD();
+        return;
+    }
     if (temp) {
         this->osdLastShowTime = brls::getCPUTimeUsec() + VideoView::OSD_SHOW_TIME * 1000;
         this->osd_state       = OSDState::SHOWN;

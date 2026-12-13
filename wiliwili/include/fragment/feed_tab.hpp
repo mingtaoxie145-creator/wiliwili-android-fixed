@@ -161,6 +161,8 @@ private:
     GestureMode gestureMode = GestureMode::NONE;
     /// 上一次点击的时间（双击暂停用）
     int64_t lastTapUs = 0;
+    /// 上次打开播放器页的时间，防止重复压栈
+    int64_t lastOpenPlayerUs = 0;
     /// 拖动进度相关状态
     double seekBase  = 0.0;
     double seekSpan  = 120.0;

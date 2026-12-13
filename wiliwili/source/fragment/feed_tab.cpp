@@ -532,13 +532,7 @@ void FeedTab::onCreate() {
         brls::PanAxis::ANY));
 
     // 左下角信息区 / 右侧评论按钮：点一下就进视频页（评论就在那页）
-    if (this->commentBox) {
-        this->commentBox->setFocusable(false);
-        this->commentBox->registerClickAction([this](View* view) {
-            this->openFullscreen();
-            return true;
-        });
-    }
+
     // 点击手势必须用 TapGestureRecognizer：PanGestureRecognizer 对"没有位移的点击"
     // 不会进入 START/END，所以之前写在 pan 的 END 里的双击判断永远收不到。
     // 两次点击（间隔 < 400ms）= 播放/暂停。
@@ -690,6 +684,14 @@ void FeedTab::setImmersive(bool on) {
 }
 
 void FeedTab::openFullscreen() {
+    // 防止重复触发（触摸的 click action + tap 识别器、连点等）导致压入两个播放器页面，
+    // 那样返回时活动栈永远大于 1，精选页就不会重新拉流，看起来就是"进详情页后视频停了"。
+    const int64_t nowUs = (int64_t) brls::getCPUTimeUsec();
+    if (this->lastOpenPlayerUs != 0 && nowUs - this->lastOpenPlayerUs < 1500000) {
+        brls::Logger::info("feed: open fullscreen ignored (too soon)");
+        return;
+    }
+    this->lastOpenPlayerUs = nowUs;
     if (items.empty() || currentBvid.empty()) return;
     this->pausedAtProgress = (int64_t) MPVCore::instance().video_progress;
     brls::Logger::info("feed: open fullscreen player {} cid {} at {}", currentBvid, currentCid,

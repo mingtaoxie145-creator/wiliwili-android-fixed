@@ -91,6 +91,7 @@ private:
     /// 纯净模式（隐藏所有界面元素，只留视频与弹幕）
     bool immersive     = false;
     /// 进入纯净模式前的布局，退出时还原
+    float savedX      = 0;
     float savedWidth  = 0;
     float savedHeight = 0;
     /// 进入纯净模式时被隐藏的外部控件及其原可见性（退出时逐个还原）

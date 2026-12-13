@@ -4,6 +4,8 @@
 
 #include "fragment/feed_tab.hpp"
 
+#define FEED_TEST_HOOK 1
+
 #include <chrono>
 #include <cmath>
 #include <string>
@@ -214,6 +216,29 @@ void FeedTab::onCreate() {
 
     // 注意：上下切换只注册在焦点层上，不要再注册到 Tab（AttachedView::registerTabAction
     // 会同时挂到侧栏图标上），否则焦点在侧栏时按上下会被这里抢走，导致无法选择侧栏项目。
+    // X（播放/暂停）和 Y（清空界面）不参与侧栏导航，额外挂一份到 Tab 上，
+    // 这样焦点停在侧栏、或者刚从播放器页面返回时也能用。
+    this->registerTabAction(
+        "播放/暂停", brls::ControllerButton::BUTTON_X,
+        [this](View* view) {
+            if (!this->hasUrl) return true;
+            this->pausedForPlayer = false;  // 手动干预后不再自动接管
+            this->resumeUntilUs   = 0;
+            if (MPVCore::instance().isPlaying()) {
+                this->video->pause();
+            } else {
+                this->video->resume();
+            }
+            return true;
+        },
+        false, false);
+    this->registerTabAction(
+        "清空界面", brls::ControllerButton::BUTTON_Y,
+        [this](View* view) {
+            this->toggleImmersive();
+            return true;
+        },
+        false, false);
 
     // 播完自动切下一个；出画面后重置跳过计数
     mpvSubscription = MPV_E->subscribe([this](MpvEventEnum event) {
@@ -254,9 +279,19 @@ void FeedTab::onShow() {
             } else {
                 this->clampContentWidth();
             }
-
-
-
+#ifdef FEED_TEST_HOOK
+            // 仅自动化测试：10s 进纯净模式，16s 退出（验证布局能否正确还原）
+            static bool tested = false;
+            if (!tested) {
+                tested = true;
+                std::thread([this]() {
+                    std::this_thread::sleep_for(std::chrono::seconds(10));
+                    brls::sync([this]() { if (!this->destroyed) this->setImmersive(true); });
+                    std::this_thread::sleep_for(std::chrono::seconds(6));
+                    brls::sync([this]() { if (!this->destroyed) this->setImmersive(false); });
+                }).detach();
+            }
+#endif
         });
     }
 }
@@ -280,17 +315,26 @@ void FeedTab::setImmersive(bool on) {
         if (v) v->setVisibility(on ? brls::Visibility::GONE : brls::Visibility::VISIBLE);
     }
 
-    // 2) 左侧栏：用 GONE 隐藏。
-    //    根节点是 grow 布局（宽度由父容器分配，不再手动设绝对宽度），
-    //    所以隐藏后内容区会自动占满整屏，恢复时也能正常让出 100px。
+    // 2) 页面整体盖到侧栏上：记住进入前的左边距/宽度，用「负左边距 + 整屏宽」把它
+    //    移到屏幕原点。侧栏本身不做任何可见性改动 —— 一旦改动 AutoTabFrame 就会重排，
+    //    退出时又不会正确还原（实测会把底部提示栏挤成两行、侧栏图标挤成一列）。
+    //    这里全部用记录下来的数值还原，不依赖任何重新计算。
+    if (on) {
+        this->savedX      = this->getX();
+        this->savedWidth  = this->getWidth();
+        this->savedHeight = this->getHeight();
+        this->setMarginLeft(-this->savedX);
+        this->setWidth(this->savedWidth + this->savedX);
+    } else {
+        this->setMarginLeft(0);
+        if (this->savedWidth > 0) this->setWidth(this->savedWidth);
+        if (this->savedHeight > 0) this->setHeight(this->savedHeight);
+    }
+
+    // 2b) 与 AutoTabFrame 同级的浮动按钮（收件箱 / 设置）是绝对定位，隐藏不影响布局
     brls::View* p = this;
     while (p && !dynamic_cast<AutoTabFrame*>(p)) p = p->getParent();
     if (auto* tabFrame = dynamic_cast<AutoTabFrame*>(p)) {
-        if (auto* sidebar = tabFrame->getView("auto_tab_frame/auto_sidebar")) {
-            sidebar->setVisibility(on ? brls::Visibility::GONE : brls::Visibility::VISIBLE);
-        }
-        // 与 AutoTabFrame 同级的浮动按钮（收件箱 / 设置）是绝对定位，隐藏不影响布局。
-        // 记下原可见性，退出时逐个还原。
         if (auto* parent = dynamic_cast<brls::Box*>(tabFrame->getParent())) {
             if (on) {
                 this->hiddenViews.clear();

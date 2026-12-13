@@ -74,6 +74,12 @@ private:
     /// 播放迟迟没有开始（取流失败 / 解码失败）时自动跳过
     void scheduleLoadWatchdog(uint64_t seq);
 
+    /// 播放开始后打印一次 mpv 的真实音频状态（排查没声音）
+    void scheduleAudioCheck(uint64_t seq, int delayMs);
+
+    /// 播放开始后确认音轨是否真的挂上了，没有则显式 audio-add
+    void scheduleAudioAdd(uint64_t seq, int delayMs);
+
     /// 内容区右侧会超出屏幕，按可用宽度夹一下
     void clampContentWidth();
 
@@ -108,6 +114,9 @@ private:
     int64_t resumeUntilUs = 0;
     /// 进播放器前的播放进度，返回后从这里重新拉流
     int64_t pausedAtProgress = 0;
+    /// 当前视频的音轨候选地址（base + 各 CDN 备份），用于逐个尝试兜底
+    std::vector<std::string> audioCandidates;
+    size_t audioTryIndex = 0;
 
     /// 每次 playIndex 递增，用于丢弃过期的异步回调
     uint64_t playSeq = 0;

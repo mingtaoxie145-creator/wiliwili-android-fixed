@@ -39,9 +39,13 @@ void collectAudioUrls(const bilibili::VideoUrlResult& result, std::vector<std::s
                       std::string& picked) {
     auto add = [&urls, &picked](const bilibili::DashMedia& m, const char* tag) {
         if (m.base_url.empty()) return false;
+        // 第一项作为 --audio-file 直接交给 mpv；其余 CDN 备份留作兜底，
+        // 播放起来后如果发现没有音轨（aid=0），再按顺序用 audio-add 逐个重试。
         urls.emplace_back(m.base_url);
-        urls.insert(urls.end(), m.backup_url.begin(), m.backup_url.end());
-        picked = fmt::format("{} id={} bw={}", tag, m.id, m.bandwidth);
+        for (auto& b : m.backup_url) {
+            if (!b.empty()) urls.emplace_back(b);
+        }
+        picked = fmt::format("{} id={} bw={} urls={}", tag, m.id, m.bandwidth, urls.size());
         return true;
     };
 
@@ -492,18 +496,27 @@ void FeedTab::playIndex(size_t i, int64_t startSec) {
                 }
 
                 // 音轨：AAC → 普通杜比 → FLAC → 其它（跳过 AC-4）
-                std::vector<std::string> audios;
+                std::vector<std::string> audioUrls;
                 std::string pickedAudio;
-                collectAudioUrls(result, audios, pickedAudio);
+                collectAudioUrls(result, audioUrls, pickedAudio);
 
-                brls::Logger::info("feed: play {}/{} {} q={} start={} audio=[{}] ({})", index + 1,
-                                   items.size(), bvid, bestId, startSec, pickedAudio, audios.size());
+                // 只把主地址作为 --audio-file 挂上（多挂几份会让选轨不可预期），
+                // 其余 CDN 备份存起来，出现 aid=0 时再逐个 audio-add 兜底。
+                this->audioCandidates = audioUrls;
+                this->audioTryIndex   = audioUrls.empty() ? 0 : 1;
+                std::vector<std::string> audios;
+                if (!audioUrls.empty()) audios.emplace_back(audioUrls.front());
+
+                brls::Logger::info("feed: play {}/{} {} q={} start={} audio=[{}] (candidates={})", index + 1,
+                                   items.size(), bvid, bestId, startSec, pickedAudio, audioUrls.size());
                 this->video->setUrl(url, (int)startSec, -1, audios);
                 for (auto& b : backups) {
                     this->video->setBackupUrl(b, (int)startSec, -1, audios);
                 }
                 hasUrl = true;
                 this->scheduleLoadWatchdog(seq);
+                this->scheduleAudioAdd(seq, 2500);
+                this->scheduleAudioCheck(seq, 6000);
             });
         },
         [this, seq](const std::string& error, int code) {
@@ -514,6 +527,52 @@ void FeedTab::playIndex(size_t i, int64_t startSec) {
                 this->onError(error);
             });
         });
+}
+
+void FeedTab::scheduleAudioAdd(uint64_t seq, int delayMs) {
+    // 音轨兜底：B 站给的同一条音轨会有多个 CDN 地址（base + backup），其中部分节点
+    // 实测是坏的（upos-sz-mirror* 会 4xx），而 mcdn 之类的节点正常 —— 这就是
+    // 「有时有声音有时没声音」的原因。这里在播放开始后检查一次：没有音轨就按顺序
+    // 换下一个候选地址重挂，直到挂上为止。
+    std::thread([this, seq, delayMs]() {
+        std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
+        brls::sync([this, seq]() {
+            if (destroyed || seq != playSeq) return;
+            auto& core = MPVCore::instance();
+            int64_t aid = core.getInt("aid");
+            if (aid > 0) {
+                brls::Logger::info("feed: audio ok (aid={})", aid);
+                return;
+            }
+            if (this->audioTryIndex >= this->audioCandidates.size()) {
+                brls::Logger::error("feed: all {} audio candidates failed", this->audioCandidates.size());
+                return;
+            }
+            const std::string& url = this->audioCandidates[this->audioTryIndex++];
+            brls::Logger::warning("feed: no audio (aid=0), try candidate {}/{}", this->audioTryIndex,
+                                  this->audioCandidates.size());
+            core.addAudioFile(url);
+            this->scheduleAudioAdd(seq, 1800);       // 再检查一次
+            this->scheduleAudioCheck(seq, 2400);
+        });
+    }).detach();
+}
+
+void FeedTab::scheduleAudioCheck(uint64_t seq, int delayMs) {
+    // 播放开始几秒后把 mpv 的真实音频状态打出来，用来判断「没声音」到底是
+    // 没有音轨(aid<=0)、音轨解码失败(codec 为空)、还是音频输出没起来(ao/out 为空)。
+    std::thread([this, seq, delayMs]() {
+        std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
+        brls::sync([this, seq]() {
+            if (destroyed || seq != playSeq) return;
+            auto& core = MPVCore::instance();
+            brls::Logger::info("feed: audio-state aid={} codec=[{}] ch={} ao=[{}] out=[{}] mute={} vol={}",
+                               core.getInt("aid"), core.getString("audio-codec-name"),
+                               core.getInt("audio-params/channel-count"), core.getString("ao"),
+                               core.getString("audio-out-params/format"), core.getInt("mute"),
+                               core.getDouble("volume"));
+        });
+    }).detach();
 }
 
 void FeedTab::scheduleLoadWatchdog(uint64_t seq) {

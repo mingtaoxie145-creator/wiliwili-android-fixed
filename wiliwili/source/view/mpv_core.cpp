@@ -359,6 +359,14 @@ void MPVCore::init() {
         mpvSetOptionString(mpv, "demuxer-max-back-bytes", fmt::format("{}MiB", cacheMB / 4).c_str());
         mpvSetOptionString(mpv, "stream-lavf-o", "reconnect=1,reconnect_delay_max=5");
     }
+
+    // B 站 dash 的音轨是**独立**的网络流（audio-file / audio-add），不走 loadfile
+    // 的 per-file 选项，因此拿不到那边传的 referrer。upos-sz-* 这些 CDN 节点会因为没有
+    // Referer 返回 4xx，表现就是「有画面没声音」；mcdn 节点不校验 Referer，所以时好时坏。
+    // 这里给 mpv 设一个全局 Referer，让外部音轨的请求也带上。
+    mpvSetOptionString(mpv, "referrer", "https://www.bilibili.com");
+    mpvSetOptionString(mpv, "user-agent", "wiliwili");
+    brls::Logger::info("android: global referrer/user-agent set for external audio tracks");
 #else
     if (MPVCore::INMEMORY_CACHE) {
         // cache
@@ -400,6 +408,10 @@ void MPVCore::init() {
     // log
     // mpvSetOptionString(mpv, "msg-level", "ffmpeg=trace");
     // mpvSetOptionString(mpv, "msg-level", "all=no");
+#if defined(WILIWILI_MPV_VERBOSE_LOG)
+    // 诊断用：把 mpv 自己的日志（音轨加载失败原因等）输出到 logcat
+    mpvSetOptionString(mpv, "msg-level", "all=v");
+#endif
     if (MPVCore::TERMINAL) {
         mpvSetOptionString(mpv, "terminal", "yes");
         if (brls::Logger::getLogLevel() >= brls::LogLevel::LOG_DEBUG) {
@@ -1199,6 +1211,13 @@ void MPVCore::setUrl(const std::string &url, const std::string &extra, const std
 }
 
 void MPVCore::setBackupUrl(const std::string &url, const std::string &extra) { this->setUrl(url, extra, "append"); }
+
+void MPVCore::addAudioFile(const std::string &url) {
+    if (url.empty()) return;
+    brls::Logger::info("addAudioFile: {}", url.substr(0, 96));
+    // audio-add <url> [<flags>]：select 让它立刻成为当前音轨
+    command_async("audio-add", url, "select");
+}
 
 void MPVCore::setVolume(int64_t value) {
     if (value < 0 || value > 100) return;

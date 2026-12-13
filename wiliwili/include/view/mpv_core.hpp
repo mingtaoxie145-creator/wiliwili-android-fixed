@@ -185,6 +185,13 @@ public:
      */
     void setBackupUrl(const std::string &url, const std::string &extra = "");
 
+    /**
+     * 运行时追加一条外部音轨并立刻选中（等价于命令行 --audio-file，但对 dash 分离音轨更可靠）
+     * 用 mpv 的 audio-add 命令实现：文件已加载后再挂音轨，避免 loadfile 的 per-file
+     * 选项在某些情况下不生效导致「有画面没声音」。
+     */
+    void addAudioFile(const std::string &url);
+
     void setVolume(int64_t value);
     void setVolume(const std::string &value);
 

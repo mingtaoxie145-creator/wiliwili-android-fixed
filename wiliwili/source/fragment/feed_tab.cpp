@@ -15,6 +15,7 @@
 
 #include <borealis.hpp>
 #include <borealis/core/touch/pan_gesture.hpp>
+#include <borealis/core/touch/tap_gesture.hpp>
 #include <borealis/views/applet_frame.hpp>
 
 #include "bilibili.h"
@@ -532,6 +533,25 @@ void FeedTab::onCreate() {
             return true;
         });
     }
+    // 点击手势必须用 TapGestureRecognizer：PanGestureRecognizer 对"没有位移的点击"
+    // 不会进入 START/END，所以之前写在 pan 的 END 里的双击判断永远收不到。
+    // 两次点击（间隔 < 400ms）= 播放/暂停。
+    this->addGestureRecognizer(new brls::TapGestureRecognizer(this, [this]() {
+        const int64_t nowUs = (int64_t) brls::getCPUTimeUsec();
+        if (this->lastTapUs != 0 && nowUs - this->lastTapUs < 400000) {
+            this->lastTapUs = 0;
+            brls::Logger::info("feed: double tap -> toggle play");
+            this->togglePlayPause();
+        } else {
+            this->lastTapUs = nowUs;
+        }
+    }));
+    // 右侧"评论"按钮：单点打开视频页（评论 tab）
+    if (this->commentBox) {
+        this->commentBox->addGestureRecognizer(
+            new brls::TapGestureRecognizer(this->commentBox, [this]() { this->openFullscreen(); }));
+    }
+
     // 播完自动切下一个；出画面后重置跳过计数
     mpvSubscription = MPV_E->subscribe([this](MpvEventEnum event) {
         if (destroyed) return;

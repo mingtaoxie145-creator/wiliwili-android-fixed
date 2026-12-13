@@ -75,6 +75,9 @@ private:
     /// 上下滑动切换：dir = +1 下一个，-1 上一个（带滑出/滑入动画）
     void switchWithAnimation(int dir);
 
+    /// 刷新弹幕开关按钮上的文字
+    void updateDanmakuLabel();
+
     /// 相对快进/快退（秒，负数回退）；LB/RB 与滑动进度共用
     void seekBy(int64_t seconds);
 
@@ -105,6 +108,8 @@ private:
     BRLS_BIND(brls::Label, statLabel, "feed/stat");
     BRLS_BIND(brls::Label, indexLabel, "feed/index");
     BRLS_BIND(brls::Box, commentBox, "feed/comment");
+    BRLS_BIND(brls::Box, danmakuBox, "feed/danmaku");
+    BRLS_BIND(brls::Label, danmakuLabel, "feed/danmaku/label");
     BRLS_BIND(brls::Box, seekBox, "feed/seek/box");
     BRLS_BIND(brls::Label, seekLabel, "feed/seek");
 

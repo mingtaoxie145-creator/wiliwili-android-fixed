@@ -29,7 +29,7 @@
             id="feed/info"
             positionType="absolute"
             positionLeft="40"
-            positionBottom="44"
+            positionBottom="10"
             width="900"
             axis="column"
             wireframe="false">
@@ -73,26 +73,45 @@
                 fontSize="24"
                 textColor="#FFFFFF"/>
     </brls:Box>
-    <!-- 右侧：评论区入口（点一下进视频页，评论就在下面） -->
+    <!-- 右下角：弹幕开关 + 评论区入口 -->
     <brls:Box
-            id="feed/comment"
             positionType="absolute"
-            positionRight="34"
-            positionBottom="150"
-            backgroundColor="#E8FFFFFF"
-            cornerRadius="26"
-            paddingTop="12"
-            paddingBottom="12"
-            paddingLeft="20"
-            paddingRight="20"
-            axis="column"
+            positionRight="24"
+            positionBottom="22"
+            axis="row"
             alignItems="center"
             wireframe="false">
-        <brls:Label
-                id="feed/comment/label"
-                fontSize="17"
-                textColor="#111111"
-                text="评论"/>
+        <brls:Box
+                id="feed/danmaku"
+                backgroundColor="#E8FFFFFF"
+                cornerRadius="24"
+                paddingTop="10"
+                paddingBottom="10"
+                paddingLeft="20"
+                paddingRight="20"
+                wireframe="false">
+            <brls:Label
+                    id="feed/danmaku/label"
+                    fontSize="16"
+                    textColor="#111111"
+                    text="弹幕开"/>
+        </brls:Box>
+        <brls:Box
+                id="feed/comment"
+                marginLeft="14"
+                backgroundColor="#E8FFFFFF"
+                cornerRadius="24"
+                paddingTop="10"
+                paddingBottom="10"
+                paddingLeft="20"
+                paddingRight="20"
+                wireframe="false">
+            <brls:Label
+                    id="feed/comment/label"
+                    fontSize="16"
+                    textColor="#111111"
+                    text="评论"/>
+        </brls:Box>
     </brls:Box>
 
 </brls:Box>

@@ -21,6 +21,7 @@
 #include "bilibili.h"
 #include "bilibili/result/video_detail_result.h"
 #include "utils/activity_helper.hpp"
+#include "view/danmaku_core.hpp"
 #include "utils/number_helper.hpp"
 #include "view/mpv_core.hpp"
 #include "view/video_view.hpp"
@@ -229,6 +230,11 @@ void FeedTab::updateSeekHint(double target, bool hideHint) {
     double dur = core.duration;
     this->seekLabel->setText(formatDuration((int) target) + " / " + formatDuration((int) dur));
     this->seekBox->setVisibility(brls::Visibility::VISIBLE);
+}
+
+void FeedTab::updateDanmakuLabel() {
+    if (!this->danmakuLabel) return;
+    this->danmakuLabel->setText(DanmakuCore::DANMAKU_ON ? "弹幕开" : "弹幕关");
 }
 
 void FeedTab::switchWithAnimation(int dir) {
@@ -546,10 +552,18 @@ void FeedTab::onCreate() {
             this->lastTapUs = nowUs;
         }
     }));
-    // 右侧"评论"按钮：单点打开视频页（评论 tab）
+    // 右下角"评论"按钮：单点打开视频页（评论 tab）
     if (this->commentBox) {
         this->commentBox->addGestureRecognizer(
             new brls::TapGestureRecognizer(this->commentBox, [this]() { this->openFullscreen(); }));
+    }
+    // 右下角"弹幕"开关
+    if (this->danmakuBox) {
+        this->danmakuBox->addGestureRecognizer(new brls::TapGestureRecognizer(this->danmakuBox, [this]() {
+            if (this->video) this->video->toggleDanmaku();
+            this->updateDanmakuLabel();
+        }));
+        this->updateDanmakuLabel();
     }
 
     // 播完自动切下一个；出画面后重置跳过计数

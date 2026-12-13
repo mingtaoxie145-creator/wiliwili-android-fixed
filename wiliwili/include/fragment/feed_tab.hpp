@@ -46,7 +46,7 @@ private:
     void requestList(bool refresh);
 
     /// 播放列表中的第 i 个视频（startSec > 0 时从该位置开始）
-    void playIndex(size_t i, int64_t startSec = 0);
+    void playIndex(size_t i, int64_t startSec = 0, bool isRetry = false);
 
     /// 重新拉流并播放当前视频（用于从播放器页返回 —— 那边退出时会 stop+reset）
     void replayCurrent();
@@ -121,6 +121,8 @@ private:
     std::vector<std::string> audioCandidates;
     size_t audioTryIndex = 0;
     int audioRetryCount  = 0;
+    /// 视频画面加载失败后的重试次数（重试时会换新链接并降低画质）
+    int videoRetryAttempts = 0;
 
     /// 每次 playIndex 递增，用于丢弃过期的异步回调
     uint64_t playSeq = 0;

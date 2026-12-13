@@ -121,6 +121,11 @@ void FeedTab::draw(NVGcontext* vg, float x, float y, float width, float height, 
     // 播放器页退出时会 MPVCore::stop() + reset()，回来时 mpv 已经没有文件和音轨了，
     // 单纯 resume() 是空操作（这也是「按 X 也不播放」的原因）——所以要重新拉流。
     const brls::Time nowUs = brls::getCPUTimeUsec();
+    // 持续记录播放进度：进播放器 / 拉流失败重试时都用它作为续播位置
+    if (this->hasUrl && MPVCore::instance().duration > 0) {
+        int64_t p = (int64_t) MPVCore::instance().video_progress;
+        if (p > 0) this->pausedAtProgress = p;
+    }
     if (this->pausedForPlayer && brls::Application::getActivitiesStack().size() <= 1) {
         this->pausedForPlayer = false;
         this->resumeUntilUs   = nowUs + 5000000;
@@ -451,11 +456,15 @@ void FeedTab::requestList(bool refresh) {
         });
 }
 
-void FeedTab::playIndex(size_t i, int64_t startSec) {
+void FeedTab::playIndex(size_t i, int64_t startSec, bool isRetry) {
     if (destroyed || items.empty()) return;
     if (i >= items.size()) i = items.size() - 1;
     index = i;
     this->updateOverlay();
+
+    if (!isRetry) this->videoRetryAttempts = 0;
+    // 重试时降低画质要求：某些视频的高码率流 CDN 会 403，降到 720P 往往就能播
+    const int requestQn = (this->videoRetryAttempts == 0) ? 80 : 64;
 
     const uint64_t seq     = ++playSeq;
     const size_t target    = i;
@@ -466,26 +475,39 @@ void FeedTab::playIndex(size_t i, int64_t startSec) {
     playStarted            = false;
     loadingUrl             = true;
 
-    brls::Logger::info("feed: request url {}/{} {} start={}", index + 1, items.size(), bvid, startSec);
+    brls::Logger::info("feed: request url {}/{} {} start={} qn={} retry={}", index + 1, items.size(), bvid,
+                       startSec, requestQn, this->videoRetryAttempts);
 
     bilibili::BilibiliClient::get_video_url(
-        bvid, cid, 80,
-        [this, target, seq, bvid, startSec](bilibili::VideoUrlResult result) {
-            brls::sync([this, target, seq, bvid, startSec, result]() {
+        bvid, cid, requestQn,
+        [this, target, seq, bvid, startSec, requestQn](bilibili::VideoUrlResult result) {
+            brls::sync([this, target, seq, bvid, startSec, requestQn, result]() {
                 if (destroyed || seq != playSeq) return;
                 loadingUrl = false;
 
-                // 选码率最高的一路视频流
+                // 选不超过请求画质的最高一路视频流（拿不到就退回最高的一路）
                 std::string url;
                 std::vector<std::string> backups;
-                int bestId = -1;
+                int bestId = -1, fallbackId = -1;
+                std::string fallbackUrl;
+                std::vector<std::string> fallbackBackups;
                 for (auto& stream : result.dash.video) {
                     if (stream.base_url.empty()) continue;
-                    if (stream.id > bestId) {
+                    if (stream.id <= requestQn && stream.id > bestId) {
                         bestId  = stream.id;
                         url     = stream.base_url;
                         backups = stream.backup_url;
                     }
+                    if (stream.id > fallbackId) {
+                        fallbackId      = stream.id;
+                        fallbackUrl     = stream.base_url;
+                        fallbackBackups = stream.backup_url;
+                    }
+                }
+                if (url.empty() && !fallbackUrl.empty()) {
+                    bestId  = fallbackId;
+                    url     = fallbackUrl;
+                    backups = fallbackBackups;
                 }
                 if (url.empty() && !result.durl.empty()) {
                     url = result.durl.front().url;
@@ -525,7 +547,27 @@ void FeedTab::playIndex(size_t i, int64_t startSec) {
             brls::sync([this, seq, error]() {
                 if (destroyed || seq != playSeq) return;
                 loadingUrl = false;
+                // 连取流接口都失败（风控 / 网络）时也要重试或跳过，否则会一直停在这里
+                if (this->videoRetryAttempts < 2) {
+                    ++this->videoRetryAttempts;
+                    brls::Logger::warning("feed: url error, retry {} in 2s", this->videoRetryAttempts);
+                    std::thread([this]() {
+                        std::this_thread::sleep_for(std::chrono::seconds(2));
+                        brls::sync([this]() {
+                            if (!this->destroyed) this->playIndex(this->index, 0, true);
+                        });
+                    }).detach();
+                    return;
+                }
                 this->onError(error);
+                brls::sync([this]() {
+                    std::thread([this]() {
+                        std::this_thread::sleep_for(std::chrono::seconds(2));
+                        brls::sync([this]() {
+                            if (!this->destroyed) this->playNext();
+                        });
+                    }).detach();
+                });
             });
         });
 }
@@ -615,14 +657,24 @@ void FeedTab::scheduleAudioCheck(uint64_t seq, int delayMs) {
 }
 
 void FeedTab::scheduleLoadWatchdog(uint64_t seq) {
-    // 取流成功但 mpv 迟迟没有画面（CDN 403 / 解码失败 / 网络中断）时自动跳过，
-    // 避免出现「有标题、有进度，但画面全白」的状态。
+    // 取流成功但 mpv 迟迟没有画面（CDN 403 / 链接失效 / 解码失败 / 网络中断）时：
+    // 先重新拉一次 playurl 换一批链接重试（第二次顺带降低画质要求），
+    // 仍然不行才跳到下一个视频。避免出现「有标题、有进度，但画面全白/一直转圈」。
     std::thread([this, seq]() {
         std::this_thread::sleep_for(std::chrono::seconds(8));
         brls::sync([this, seq]() {
             if (destroyed || seq != playSeq) return;
             if (playStarted) return;
-            brls::Logger::error("feed: no picture after 8s, skip");
+            if (this->videoRetryAttempts < 2) {
+                ++this->videoRetryAttempts;
+                int64_t resumeFrom = (int64_t) MPVCore::instance().video_progress;
+                if (resumeFrom < 0) resumeFrom = 0;
+                brls::Logger::warning("feed: no picture after 8s, refetch playurl (retry {}) from {}",
+                                      this->videoRetryAttempts, resumeFrom);
+                this->playIndex(this->index, resumeFrom, true);
+                return;
+            }
+            brls::Logger::error("feed: still no picture after retries, skip");
             ++skipCount;
             if (skipCount <= 3) {
                 this->playNext();

@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <brls:Box
         axis="column"
-        width="100%"
+        width="auto"
+        grow="1.0"
         height="100%">
 
     <!-- 播放区域：不抢焦点，避免焦点框/OSD 与视频渲染互相影响 -->

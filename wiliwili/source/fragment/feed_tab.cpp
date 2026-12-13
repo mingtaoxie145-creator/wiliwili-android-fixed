@@ -112,15 +112,13 @@ void FeedTab::draw(NVGcontext* vg, float x, float y, float width, float height, 
 }
 
 void FeedTab::clampContentWidth() {
-    if (this->immersive) return;  // 纯净模式下宽度由 setImmersive 接管
-    // AutoTabFrame 给内容区的宽度是整屏宽度，但内容区整体右移了一个侧栏宽度，
-    // 于是右侧会超出屏幕：播放器 OSD 最右边那一排按钮（音量/弹幕/清晰度）被切掉。
-    // 这里按「整屏宽 - 内容区左边界」重新夹一次宽度。
-    // 只在显示后延迟调用，不能在 onLayout 里改尺寸（会触发递归布局）。
+    // 尺寸完全交给布局：根节点用 grow="1.0" 占满「侧栏之外剩下的宽度」。
+    // 不要手动设置绝对宽度——一旦设了绝对宽度，grow 就失效了，
+    // 隐藏再恢复侧栏之后内容区会一直停在满屏宽度，把侧栏整个盖住。
+    if (this->immersive) return;
     float available = brls::Application::contentWidth - this->getX();
     if (available > 0 && std::fabs(this->getWidth() - available) > 2.0f) {
-        brls::Logger::debug("feed: clamp width {} -> {}", this->getWidth(), available);
-        this->setWidth(available);
+        brls::Logger::debug("feed: width {} expected {}", this->getWidth(), available);
     }
 }
 
@@ -224,6 +222,7 @@ void FeedTab::onShow() {
                 this->clampContentWidth();
             }
 
+
         });
     }
 }
@@ -237,31 +236,39 @@ void FeedTab::onHide() {
 void FeedTab::toggleImmersive() { this->setImmersive(!this->immersive); }
 
 void FeedTab::setImmersive(bool on) {
-    if (this->immersive == on) {
-        // 已经是目标状态：只在需要时补齐外部元素的可见性（布局刷新后可能被还原）
-        if (!on) return;
-    }
+    if (this->immersive == on) return;
     this->immersive = on;
 
-    // 1) 本页浮层文字 / 序号
+    // 1) 本页浮层文字 / 序号 / 自绘进度条（进度条在 draw() 里按 immersive 跳过）
     brls::View* overlays[] = {(brls::View*)this->titleLabel, (brls::View*)this->upLabel,
                               (brls::View*)this->statLabel, (brls::View*)this->indexLabel};
     for (auto* v : overlays) {
         if (v) v->setVisibility(on ? brls::Visibility::GONE : brls::Visibility::VISIBLE);
     }
 
-    // 2) 左侧栏：AutoTabFrame 里的 auto_tab_frame/auto_sidebar（隐藏后内容区自动变宽）
+    // 2) 左侧栏用 alpha 隐藏。
+    //    这里刻意不碰任何尺寸和可见性（GONE）：GONE 会让 AutoTabFrame 重排，
+    //    恢复时侧栏会被挤乱；改宽度还会让播放器画不出画面。
     brls::View* p = this;
     while (p && !dynamic_cast<AutoTabFrame*>(p)) p = p->getParent();
     if (auto* tabFrame = dynamic_cast<AutoTabFrame*>(p)) {
         if (auto* sidebar = tabFrame->getView("auto_tab_frame/auto_sidebar")) {
-            sidebar->setVisibility(on ? brls::Visibility::GONE : brls::Visibility::VISIBLE);
+            sidebar->setAlpha(on ? 0.f : 1.f);
         }
-        // 2b) 主界面里与 AutoTabFrame 同级的浮动按钮（收件箱 / 设置）
+        // 与 AutoTabFrame 同级的浮动按钮（收件箱 / 设置）是绝对定位，隐藏不影响布局。
+        // 记下原可见性，退出时逐个还原。
         if (auto* parent = dynamic_cast<brls::Box*>(tabFrame->getParent())) {
-            for (auto* child : parent->getChildren()) {
-                if (child == tabFrame || !child) continue;
-                child->setVisibility(on ? brls::Visibility::GONE : brls::Visibility::VISIBLE);
+            if (on) {
+                this->hiddenViews.clear();
+                for (auto* child : parent->getChildren()) {
+                    if (child == tabFrame || !child) continue;
+                    if (child->getVisibility() != brls::Visibility::VISIBLE) continue;
+                    this->hiddenViews.emplace_back(child, child->getVisibility());
+                    child->setVisibility(brls::Visibility::GONE);
+                }
+            } else {
+                for (auto& e : this->hiddenViews) e.first->setVisibility(e.second);
+                this->hiddenViews.clear();
             }
         }
     }
@@ -273,23 +280,7 @@ void FeedTab::setImmersive(bool on) {
         frame->setFooterVisibility(on ? brls::Visibility::GONE : brls::Visibility::VISIBLE);
     }
 
-    brls::Logger::info("feed: immersive {} (label x{})", on ? "on" : "off", this->getX());
-
-    // 4) 重新排版：侧栏隐藏后内容区会变宽，视频随之铺满整屏
-    brls::sync([this, on]() {
-        if (this->destroyed) return;
-        if (on) {
-            this->setWidth(brls::Application::contentWidth);
-            this->setHeight(brls::Application::contentHeight);
-        } else {
-            this->setHeight(brls::Application::contentHeight);
-            this->clampContentWidth();
-        }
-        if (this->video) {
-            brls::Logger::debug("feed: immersive video {}x{} at {}x{}", this->video->getWidth(),
-                                this->video->getHeight(), this->video->getX(), this->video->getY());
-        }
-    });
+    brls::Logger::info("feed: immersive {}", on ? "on" : "off");
 }
 
 void FeedTab::openFullscreen() {

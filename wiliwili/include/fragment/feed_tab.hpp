@@ -97,6 +97,8 @@ private:
     std::vector<std::pair<brls::View*, brls::Visibility>> hiddenViews;
     /// 因为要进播放器页而主动暂停，回来后自动恢复
     bool pausedForPlayer = false;
+    /// 返回后到该时间点之前持续确保在播放（播放器退出流程可能再暂停一次）
+    int64_t resumeUntilUs = 0;
 
     /// 每次 playIndex 递增，用于丢弃过期的异步回调
     uint64_t playSeq = 0;

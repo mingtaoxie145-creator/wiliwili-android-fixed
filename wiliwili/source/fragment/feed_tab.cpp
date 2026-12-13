@@ -40,6 +40,14 @@ const char* AUDIO_MIRROR_HOSTS[] = {
     "upos-sz-mirrorcos.bilivideo.com", "upos-sz-mirror08c.bilivideo.com",
 };
 
+// mpv 里的 ffmpeg 用 mbedtls，和部分 B 站 CDN 节点 TLS 握手失败
+// （日志：mbedtls_ssl_handshake returned -0x6600 → Failed to open）。
+// 这些节点同时支持明文 HTTP，把 scheme 换成 http 就能绕开握手问题。
+std::string httpVariant(const std::string& url) {
+    if (url.rfind("https://", 0) == 0) return "http://" + url.substr(8);
+    return "";
+}
+
 void appendMirrorVariants(const std::string& url, std::vector<std::string>& out) {
     auto schemePos = url.find("://");
     if (schemePos == std::string::npos) return;
@@ -69,9 +77,16 @@ void collectAudioUrls(const bilibili::VideoUrlResult& result, std::vector<std::s
         if (m.base_url.empty()) return false;
         // 第一项作为 --audio-file 直接交给 mpv；其余 CDN 备份留作兜底，
         // 播放起来后如果发现没有音轨（aid=0），再按顺序用 audio-add 逐个重试。
-        urls.emplace_back(m.base_url);
+        auto push = [&urls](const std::string& u) {
+            if (u.empty()) return;
+            if (std::find(urls.begin(), urls.end(), u) == urls.end()) urls.emplace_back(u);
+        };
+        push(m.base_url);
+        // 紧跟着放它的 http 版本：https 握手失败的节点用 http 往往就能取到
+        push(httpVariant(m.base_url));
         for (auto& b : m.backup_url) {
-            if (!b.empty()) urls.emplace_back(b);
+            push(b);
+            push(httpVariant(b));
         }
         picked = fmt::format("{} id={} bw={} urls={}", tag, m.id, m.bandwidth, urls.size());
         // 追加镜像域名变体（放在最后，只在原始地址都失败时才会被用到）
@@ -547,19 +562,33 @@ void FeedTab::playIndex(size_t i, int64_t startSec, bool isRetry) {
                 this->audioTryIndex   = audioUrls.empty() ? 0 : 1;
                 this->audioRetryCount = 0;
 
+                // 视频候选：主地址 → 它的 http 版本（绕开 TLS 握手失败）→ 各备份及其 http 版本
                 std::vector<std::string> videoCandidates;
-                videoCandidates.emplace_back(url);
-                for (auto& b : backups) videoCandidates.emplace_back(b);
-                if (!fallbackUrl.empty() && fallbackUrl != url) videoCandidates.emplace_back(fallbackUrl);
+                auto pushVideo = [&videoCandidates](const std::string& u) {
+                    if (u.empty()) return;
+                    if (std::find(videoCandidates.begin(), videoCandidates.end(), u) == videoCandidates.end())
+                        videoCandidates.emplace_back(u);
+                };
+                pushVideo(url);
+                pushVideo(httpVariant(url));
+                for (auto& b : backups) {
+                    pushVideo(b);
+                    pushVideo(httpVariant(b));
+                }
+                if (!fallbackUrl.empty()) {
+                    pushVideo(fallbackUrl);
+                    pushVideo(httpVariant(fallbackUrl));
+                }
 
                 std::vector<std::string> audios;
                 if (!audioUrls.empty()) audios.emplace_back(audioUrls.front());
 
-                brls::Logger::info("feed: play {}/{} {} q={} start={} audio=[{}] candidates={}", index + 1,
-                                   items.size(), bvid, bestId, startSec, pickedAudio, audioUrls.size());
-                this->video->setUrl(url, (int)startSec, -1, audios);
-                for (auto& b : backups) {
-                    this->video->setBackupUrl(b, (int)startSec, -1, audios);
+                brls::Logger::info("feed: play {}/{} {} q={} start={} audio=[{}] audio-cand={} video-cand={}",
+                                   index + 1, items.size(), bvid, bestId, startSec, pickedAudio,
+                                   audioUrls.size(), videoCandidates.size());
+                this->video->setUrl(videoCandidates.front(), (int)startSec, -1, audios);
+                for (size_t vi = 1; vi < videoCandidates.size(); ++vi) {
+                    this->video->setBackupUrl(videoCandidates[vi], (int)startSec, -1, audios);
                 }
                 hasUrl = true;
                 this->scheduleLoadWatchdog(seq);

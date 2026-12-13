@@ -276,27 +276,47 @@ void FeedTab::onCreate() {
             this->openFullscreen();
             return true;
         });
+        // 上下切换：行为挂在 NAV_UP/NAV_DOWN 上（隐藏提示），
+        // 另外用 BUTTON_UP/BUTTON_DOWN 注册同样的行为来提供"提示图标"——
+        // borealis 的字形表里没有 NAV_* 的条目，会画成默认方块字形（看起来方向是错的）。
         this->focusBox->registerAction(
             "上一个视频", brls::ControllerButton::BUTTON_NAV_UP,
             [this](View* view) {
                 this->playPrev();
                 return true;
             },
-            false, true);
+            true, true);
         this->focusBox->registerAction(
             "下一个视频", brls::ControllerButton::BUTTON_NAV_DOWN,
             [this](View* view) {
                 this->playNext();
                 return true;
             },
-            false, true);
+            true, true);
+        // BUTTON_UP/DOWN 的字形在底部提示栏的字体里不存在（会画成空框），所以也隐藏掉；
+        // 上下切换用滑动/摇杆即可，提示栏只保留 X / Y。
+        this->focusBox->registerAction(
+            "上一个视频", brls::ControllerButton::BUTTON_UP,
+            [this](View* view) {
+                this->playPrev();
+                return true;
+            },
+            true, true);
+        this->focusBox->registerAction(
+            "下一个视频", brls::ControllerButton::BUTTON_DOWN,
+            [this](View* view) {
+                this->playNext();
+                return true;
+            },
+            true, true);
+        // A：全屏（行为保留，提示不显示）
         this->focusBox->registerAction(
             "全屏播放", brls::ControllerButton::BUTTON_A,
             [this](View* view) {
                 this->openFullscreen();
                 return true;
             },
-            false, false);
+            true, false);
         // 按左回到左侧栏：焦点一旦回到侧栏项，上下就是正常选择侧栏项目
         this->focusBox->registerAction(
             "左侧栏", brls::ControllerButton::BUTTON_NAV_LEFT,
@@ -358,9 +378,53 @@ void FeedTab::onCreate() {
         return true;
     };
     if (this->focusBox) {
-        this->focusBox->registerAction("快退15秒", brls::ControllerButton::BUTTON_LB, seekBack, false, false);
-        this->focusBox->registerAction("快进15秒", brls::ControllerButton::BUTTON_RB, seekFwd, false, false);
+        // 快退 / 快进：行为保留，底部提示不显示
+        this->focusBox->registerAction("快退15秒", brls::ControllerButton::BUTTON_LB, seekBack, true, false);
+        this->focusBox->registerAction("快进15秒", brls::ControllerButton::BUTTON_RB, seekFwd, true, false);
+        // B：覆盖侧栏注册的那条（它会在底部显示"返回"提示）。行为保持一致：
+        // 纯净模式下先退出纯净模式，否则把焦点交回侧栏。
+        this->focusBox->registerAction(
+            "返回", brls::ControllerButton::BUTTON_B,
+            [this](View* view) {
+                if (this->immersive) {
+                    this->setImmersive(false);
+                    return true;
+                }
+                auto* tab = this->getTabBar();
+                if (tab) {
+                    brls::Application::giveFocus(tab);
+                    return true;
+                }
+                return false;
+            },
+            true, false);
     }
+
+    // 侧栏项 / AutoTabFrame 会在本视图上注册 A、B 两个可见提示（"确定""返回"）。
+    // borealis 的 registerAction 对同一个按键会替换掉旧的，所以这里再注册一遍隐藏版，
+    // 行为保持一致但底部提示栏里不再出现它们。
+    this->registerAction(
+        "全屏播放", brls::ControllerButton::BUTTON_A,
+        [this](View* view) {
+            this->openFullscreen();
+            return true;
+        },
+        true, false);
+    this->registerAction(
+        "返回", brls::ControllerButton::BUTTON_B,
+        [this](View* view) {
+            if (this->immersive) {
+                this->setImmersive(false);
+                return true;
+            }
+            auto* tab = this->getTabBar();
+            if (tab) {
+                brls::Application::giveFocus(tab);
+                return true;
+            }
+            return false;
+        },
+        true, false);
 
     brls::View* frame = this;
     while (frame && !dynamic_cast<AutoTabFrame*>(frame)) frame = frame->getParent();
@@ -469,6 +533,13 @@ void FeedTab::onCreate() {
 }
 
 void FeedTab::onShow() {
+    // 这个界面不要底部按键提示栏（LB/RB/A/B 等提示文案容易误导，操作靠滑动与手柄）
+    {
+        brls::View* frame = this;
+        while (frame && !dynamic_cast<brls::AppletFrame*>(frame)) frame = frame->getParent();
+        if (auto* appletFrame = dynamic_cast<brls::AppletFrame*>(frame))
+            appletFrame->setFooterVisibility(brls::Visibility::GONE);
+    }
     if (hasUrl && pausedForPlayer) {
         pausedForPlayer = false;
         this->video->resume();
@@ -492,6 +563,13 @@ void FeedTab::onShow() {
 }
 
 void FeedTab::onHide() {
+    // 离开该界面时恢复底部提示栏
+    {
+        brls::View* frame = this;
+        while (frame && !dynamic_cast<brls::AppletFrame*>(frame)) frame = frame->getParent();
+        if (auto* appletFrame = dynamic_cast<brls::AppletFrame*>(frame))
+            appletFrame->setFooterVisibility(brls::Visibility::VISIBLE);
+    }
     if (hasUrl) this->video->pause();
     // 离开本页时恢复界面，避免侧栏被藏起来后回不去
     if (this->immersive) this->setImmersive(false);

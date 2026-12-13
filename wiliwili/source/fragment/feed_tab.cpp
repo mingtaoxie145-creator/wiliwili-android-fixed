@@ -504,6 +504,7 @@ void FeedTab::playIndex(size_t i, int64_t startSec) {
                 // 其余 CDN 备份存起来，出现 aid=0 时再逐个 audio-add 兜底。
                 this->audioCandidates = audioUrls;
                 this->audioTryIndex   = audioUrls.empty() ? 0 : 1;
+                this->audioRetryCount = 0;
                 std::vector<std::string> audios;
                 if (!audioUrls.empty()) audios.emplace_back(audioUrls.front());
 
@@ -545,7 +546,16 @@ void FeedTab::scheduleAudioAdd(uint64_t seq, int delayMs) {
                 return;
             }
             if (this->audioTryIndex >= this->audioCandidates.size()) {
-                brls::Logger::error("feed: all {} audio candidates failed", this->audioCandidates.size());
+                // 全部候选都放不出声音：B 站给这批 URL 可能整体失效（CDN 节点 403），
+                // 重新拉一次 playurl 换一批链接再试，最多两次。
+                if (this->audioRetryCount < 2) {
+                    ++this->audioRetryCount;
+                    brls::Logger::warning("feed: audio candidates exhausted, refetch playurl (retry {})",
+                                          this->audioRetryCount);
+                    this->retryAudioWithFreshUrl(seq);
+                    return;
+                }
+                brls::Logger::error("feed: audio failed after {} refetches", this->audioRetryCount);
                 return;
             }
             const std::string& url = this->audioCandidates[this->audioTryIndex++];
@@ -556,6 +566,35 @@ void FeedTab::scheduleAudioAdd(uint64_t seq, int delayMs) {
             this->scheduleAudioCheck(seq, 2400);
         });
     }).detach();
+}
+
+void FeedTab::retryAudioWithFreshUrl(uint64_t seq) {
+    const std::string bvid = this->currentBvid;
+    const uint64_t cid     = this->currentCid;
+    if (bvid.empty()) return;
+    bilibili::BilibiliClient::get_video_url(
+        bvid, cid, 80,
+        [this, seq](bilibili::VideoUrlResult result) {
+            brls::sync([this, seq, result]() {
+                if (destroyed || seq != playSeq) return;
+                std::vector<std::string> urls;
+                std::string picked;
+                collectAudioUrls(result, urls, picked);
+                if (urls.empty()) {
+                    brls::Logger::error("feed: refetch gave no audio url");
+                    return;
+                }
+                brls::Logger::info("feed: refetched audio [{}] candidates={}", picked, urls.size());
+                this->audioCandidates = urls;
+                this->audioTryIndex   = 1;
+                MPVCore::instance().addAudioFile(urls.front());
+                this->scheduleAudioAdd(seq, 2000);
+                this->scheduleAudioCheck(seq, 2600);
+            });
+        },
+        [this, seq](const std::string& error, int code) {
+            brls::Logger::error("feed: audio refetch failed {} {}", code, error);
+        });
 }
 
 void FeedTab::scheduleAudioCheck(uint64_t seq, int delayMs) {

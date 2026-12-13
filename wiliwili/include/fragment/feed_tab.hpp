@@ -80,6 +80,9 @@ private:
     /// 播放开始后确认音轨是否真的挂上了，没有则显式 audio-add
     void scheduleAudioAdd(uint64_t seq, int delayMs);
 
+    /// 音轨全部候选都失败时重新拉 playurl 换一批链接
+    void retryAudioWithFreshUrl(uint64_t seq);
+
     /// 内容区右侧会超出屏幕，按可用宽度夹一下
     void clampContentWidth();
 
@@ -117,6 +120,7 @@ private:
     /// 当前视频的音轨候选地址（base + 各 CDN 备份），用于逐个尝试兜底
     std::vector<std::string> audioCandidates;
     size_t audioTryIndex = 0;
+    int audioRetryCount  = 0;
 
     /// 每次 playIndex 递增，用于丢弃过期的异步回调
     uint64_t playSeq = 0;

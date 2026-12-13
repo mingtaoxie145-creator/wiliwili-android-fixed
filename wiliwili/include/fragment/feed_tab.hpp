@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include <utility>
 #include <vector>
 
 #include <borealis/core/event.hpp>
@@ -92,6 +93,8 @@ private:
     /// 进入纯净模式前的布局，退出时还原
     float savedWidth  = 0;
     float savedHeight = 0;
+    /// 进入纯净模式时被隐藏的外部控件及其原可见性（退出时逐个还原）
+    std::vector<std::pair<brls::View*, brls::Visibility>> hiddenViews;
     /// 因为要进播放器页而主动暂停，回来后自动恢复
     bool pausedForPlayer = false;
 

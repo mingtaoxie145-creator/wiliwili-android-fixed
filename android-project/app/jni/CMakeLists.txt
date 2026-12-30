@@ -94,6 +94,10 @@ set(MPV_LIBRARY_DIRS "${MPV_LIBS_DIR}" CACHE STRING "" FORCE)
 set(MPV_STATIC_LIBRARIES "mpv" CACHE STRING "" FORCE)
 
 set(LIBROMFS_PREBUILT_GENERATOR "${WILIWILI_DIR}/libromfs-generator.exe" CACHE STRING "")
+# curl 8.4.0 does not detect working poll() in its CMake cross-build.
+# Android supports poll() on all supported API levels. The select() fallback
+# rejects sockets >= FD_SETSIZE, making curl_easy_perform return error 43.
+set(HAVE_POLL_FINE 1 CACHE INTERNAL "Android has working poll()")
 add_subdirectory(${WILIWILI_DIR} wiliwili)
 
 # cpr's CMake only sets up include dirs and link libs for its OpenSSL backend,
